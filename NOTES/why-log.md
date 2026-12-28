@@ -9,3 +9,5 @@
 - 2026-12-27 — Redistributed rotation saves the replacement under a separate name and activates it only after every selected host verifies login with it. Connections are pinned to host keys checked against known_hosts; unknown or changed host keys require explicit user approval.
 - 2026-12-27 — Limited host key retrieval to one key type per connection because default ssh-keyscan opens several unauthenticated connections and triggered OpenSSH PerSourcePenalties in the local sshd test.
 - 2026-12-27 — Fixed removal of the previous remote key after rotation: use the activated key path, because the temporary replacement file no longer exists after activation.
+
+- 2026-12-27 — Published and verified ammonite-ssh-config 0.2.0-1 (cebfa2a) and ammonite-desktop 0.4.36-1 (054786eed) in APT gh-pages commit ac6aafca8. All 137 previous .debs preserved (139 total). Live HTTP 200, SHA-256, and GPG checks passed. Eight integration tests passed, including distribution and rotation against a throwaway local sshd. Isolated GUI showed saved, SSH config, and Avahi hosts at 1366x768. No local installation and no ISO rebuild.
