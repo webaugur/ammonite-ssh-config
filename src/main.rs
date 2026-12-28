@@ -1,0 +1,55 @@
+use adw::prelude::*;
+use ammonite_ssh_config::store::{askpass_main, Store};
+
+mod ui;
+
+fn main() -> gtk::glib::ExitCode {
+    if let Some(code) = askpass_main() {
+        std::process::exit(code);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut dir: Option<String> = None;
+    let mut page: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ssh-dir" if i + 1 < args.len() => {
+                i += 1;
+                dir = Some(args[i].clone());
+            }
+            "--page" if i + 1 < args.len() => {
+                i += 1;
+                page = Some(args[i].clone());
+            }
+            "-h" | "--help" => {
+                println!("Usage: ammonite-ssh-config [--ssh-dir DIRECTORY] [--page keys|authorized]\n\nManage SSH keys. The default directory is ~/.ssh.");
+                return gtk::glib::ExitCode::SUCCESS;
+            }
+            "--version" => {
+                println!("ammonite-ssh-config {}", env!("CARGO_PKG_VERSION"));
+                return gtk::glib::ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("Unknown or incomplete argument: {other}");
+                return gtk::glib::ExitCode::FAILURE;
+            }
+        }
+        i += 1;
+    }
+    let store = match dir {
+        Some(d) => Store::new(d),
+        None => match Store::default_store() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return gtk::glib::ExitCode::FAILURE;
+            }
+        },
+    };
+    let app = adw::Application::builder()
+        .application_id(ui::APP_ID)
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_activate(move |app| ui::build(app, store.clone(), page.as_deref()));
+    app.run_with_args(&["ammonite-ssh-config"])
+}

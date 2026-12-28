@@ -1,0 +1,26 @@
+[package]
+name = "ammonite-ssh-config"
+version = "0.1.0"
+edition = "2021"
+description = "SSH key management for the Ammonite desktop"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "ammonite_ssh_config"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ammonite-ssh-config"
+path = "src/main.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+base64 = "0.22"
+sha2 = "0.10"
+tempfile = "3"
+zeroize = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
