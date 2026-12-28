@@ -27,6 +27,8 @@ pub struct Host {
     pub identity: Option<String>,
     #[serde(default)]
     pub host_key_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
 }
 
 pub fn local_user() -> String {
@@ -43,6 +45,7 @@ impl Host {
             source,
             identity: None,
             host_key_alias: None,
+            mac: None,
         }
     }
 
@@ -148,6 +151,36 @@ impl Store {
             h.name = h.address.clone();
         }
         hosts.push(h);
+        self.write_hosts(&hosts)
+    }
+
+    pub fn set_saved_host_mac(
+        &self,
+        host: &Host,
+        mac: &str,
+        approved_old: Option<&str>,
+    ) -> Result<()> {
+        let mac = crate::mac_config::normalize(mac).ok_or("Invalid MAC address.")?;
+        if !self
+            .saved_hosts()?
+            .iter()
+            .any(|h| h.same_endpoint(host) && h.mac.as_deref() != Some(mac.as_str()))
+        {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        let mut hosts = self.saved_hosts()?;
+        for h in hosts.iter_mut().filter(|h| h.same_endpoint(host)) {
+            if let Some(old) = h.mac.as_deref().and_then(crate::mac_config::normalize) {
+                if old != mac && approved_old != Some(old.as_str()) {
+                    return Err(format!(
+                        "Hardware changed for {}: stored MAC {old}, observed MAC {mac}. The stored MAC was not changed.",
+                        h.name
+                    ));
+                }
+            }
+            h.mac = Some(mac.clone());
+        }
         self.write_hosts(&hosts)
     }
 

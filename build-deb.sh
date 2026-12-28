@@ -36,6 +36,7 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Wake sleeping hosts and store MAC addresses in SSH config.
   * Fix crash when selecting or deselecting a host on the Hosts tab.
   * Add Hosts tab with Avahi discovery, manual network scan, and key distribution.
   * Create, import, list, rotate, and remove SSH keys and

@@ -135,6 +135,9 @@ impl Ui {
                         source.push_str(&format!(" · Found by {}", d.source_label()));
                     }
                 }
+                if let Some(mac) = ammonite_ssh_config::wake::known_mac(&self.store, &h) {
+                    source.push_str(&format!(" · MAC {mac}"));
+                }
                 let (row, outer) =
                     detail_row(&h.name, &[h.endpoint(), source], "network-server-symbolic");
                 let check = gtk::CheckButton::new();
@@ -269,6 +272,13 @@ impl Ui {
         let address = f.entry("Hostname or IP Address", &initial.address);
         let port = f.entry("Port", &initial.port.to_string());
         let user = f.entry("User", &initial.user);
+        let known_mac = if initial.address.is_empty() {
+            String::new()
+        } else {
+            ammonite_ssh_config::wake::known_mac(&self.store, &initial).unwrap_or_default()
+        };
+        let mac = f.entry("MAC Address (optional)", &known_mac);
+        mac.set_placeholder_text(Some("f8:b1:56:cc:79:14"));
         let ui = self.clone();
         let ff = f.clone();
         f.submit.connect_clicked(move |_| {
@@ -276,14 +286,36 @@ impl Ui {
                 let p = parse_port(&port.text())?;
                 let a = address.text().trim().to_string();
                 let n = name.text().trim().to_string();
-                let h = Host::new(
+                let mut h = Host::new(
                     if n.is_empty() { &a } else { &n },
                     &a,
                     p,
                     user.text().trim(),
                     Source::Saved,
                 );
-                ui.store.save_host(&h)
+                let entered = mac.text().trim().to_string();
+                if !entered.is_empty() {
+                    h.mac = Some(
+                        ammonite_ssh_config::mac_config::normalize(&entered).ok_or_else(|| {
+                            "Enter a MAC address such as f8:b1:56:cc:79:14, or leave it empty."
+                                .to_string()
+                        })?,
+                    );
+                }
+                if let Some(m) = &h.mac {
+                    if let Some(existing) = ammonite_ssh_config::wake::known_mac(&ui.store, &h) {
+                        if &existing != m {
+                            return Err(format!(
+                                "This host already has MAC address {existing}. Leave the MAC field empty or enter the saved address."
+                            ));
+                        }
+                    }
+                }
+                ui.store.save_host(&h)?;
+                if let Some(m) = &h.mac {
+                    ammonite_ssh_config::wake::record_manual_mac(&ui.store, &h, m)?;
+                }
+                Ok(())
             })();
             match result {
                 Ok(()) => {
@@ -439,11 +471,19 @@ impl Ui {
         glib::timeout_add_local(Duration::from_millis(80), move || loop {
             match rx.try_recv() {
                 Ok(Message::Trust(check, reply)) => show_trust(&ui, check, reply),
+                Ok(Message::Hardware(host, old, new, reply)) => {
+                    show_hardware(&ui, host, old, new, reply)
+                }
+                Ok(Message::Progress(text)) => {
+                    progress.set_body(&text);
+                    ui.hosts_ui.status.set_text(&text);
+                }
                 Ok(Message::Password(host, reply)) => show_password(&ui, host, reply),
                 Ok(Message::Done(result)) => {
                     progress.force_close();
                     ui.busy.set(false);
                     ui.refresh();
+                    ui.refresh_hosts();
                     match result {
                         Ok(report) => {
                             let mut body = report.summary;
@@ -486,6 +526,8 @@ impl Ui {
 
 enum Message {
     Trust(HostCheck, mpsc::Sender<bool>),
+    Hardware(Host, String, String, mpsc::Sender<bool>),
+    Progress(String),
     Password(Host, mpsc::Sender<Option<Zeroizing<String>>>),
     Done(ammonite_ssh_config::Result<remote::Report>),
 }
@@ -501,6 +543,27 @@ impl Interaction for ChannelInteraction {
             return false;
         }
         rx.recv().unwrap_or(false)
+    }
+
+    fn hardware_changed(&mut self, host: &Host, old: &str, new: &str) -> bool {
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Message::Hardware(
+                host.clone(),
+                old.to_string(),
+                new.to_string(),
+                tx,
+            ))
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv().unwrap_or(false)
+    }
+
+    fn progress(&mut self, message: &str) {
+        let _ = self.tx.send(Message::Progress(message.to_string()));
     }
 
     fn password(&mut self, host: &Host) -> Option<Zeroizing<String>> {
@@ -565,6 +628,25 @@ fn show_trust(ui: &U, check: HostCheck, reply: mpsc::Sender<bool>) {
     d.set_close_response("cancel");
     d.connect_response(None, move |_, r| {
         let _ = reply.send(r == "trust");
+    });
+    d.present(Some(&ui.window));
+}
+
+fn show_hardware(ui: &U, host: Host, old: String, new: String, reply: mpsc::Sender<bool>) {
+    let body = format!(
+        "The MAC address of {} does not match the saved address. The network adapter or the machine at this address may have changed.\n\nSaved MAC address:\n{old}\n\nCurrent MAC address:\n{new}\n\nOnly update the saved address if you recognize this change.",
+        host.endpoint()
+    );
+    let d = adw::AlertDialog::new(Some("Hardware Changed"), Some(&body));
+    d.set_heading_use_markup(false);
+    d.set_body_use_markup(false);
+    d.add_response("cancel", "Abort");
+    d.add_response("update", "Update MAC and Continue");
+    d.set_response_appearance("update", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    d.connect_response(None, move |_, r| {
+        let _ = reply.send(r == "update");
     });
     d.present(Some(&ui.window));
 }

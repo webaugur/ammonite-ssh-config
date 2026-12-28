@@ -42,6 +42,11 @@ pub trait Interaction: Send {
     fn trust(&mut self, check: &HostCheck) -> bool;
     /// Ask for a login password when no key could authenticate.
     fn password(&mut self, host: &Host) -> Option<Zeroizing<String>>;
+    /// Ask whether to replace a stored MAC address after a hardware change.
+    fn hardware_changed(&mut self, _host: &Host, _old: &str, _new: &str) -> bool {
+        false
+    }
+    fn progress(&mut self, _message: &str) {}
 }
 
 #[derive(Clone, Debug)]
@@ -805,6 +810,7 @@ fn trusted<'a>(
     host: &Host,
     interaction: &mut dyn Interaction,
 ) -> Result<Connection<'a>> {
+    crate::wake::prepare(store, host, interaction)?;
     let check = check_host(store, host)?;
     if check.trust != Trust::Trusted {
         if !interaction.trust(&check) {
