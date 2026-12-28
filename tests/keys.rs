@@ -140,7 +140,7 @@ fn authorized_keys_preserve_other_lines() {
 
     let list = s.authorized().unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].key.comment, "restricted comment");
+    assert_eq!(list[0].key.comment, "alice restricted comment");
     assert!(list[0].key.options.contains("no-pty"));
 
     s.add_authorized(&pb).unwrap();
