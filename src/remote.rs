@@ -282,20 +282,61 @@ fn known_keys(store: &Store, host: &Host) -> Result<(Vec<PublicKey>, Vec<PublicK
 
 pub fn check_host(store: &Store, host: &Host) -> Result<HostCheck> {
     host.validate()?;
-    let mut cmd = Command::new("/usr/bin/ssh-keyscan");
-    cmd.args(["-T", "5", "-p", &host.port.to_string(), &host.address]);
-    let out = execute(&mut cmd, b"", Duration::from_secs(12))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut presented = Vec::new();
-    for line in text.lines() {
-        if line.starts_with('#') {
-            continue;
+
+    // Request one host key type at a time. Requesting every type opens several
+    // unauthenticated connections, which OpenSSH PerSourcePenalties can block.
+    let mut types: Vec<&str> = Vec::new();
+    for k in &known {
+        let t = match k.key_type.as_str() {
+            "ssh-ed25519" => "ed25519",
+            "ssh-rsa" => "rsa",
+            x if x.starts_with("ecdsa-sha2-") => "ecdsa",
+            _ => continue,
+        };
+        if !types.contains(&t) {
+            types.push(t);
         }
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() >= 3 {
-            if let Some(k) = public_key::parse_line(&format!("{} {}", f[1], f[2]), false) {
-                presented.push(k);
+    }
+    for t in ["ed25519", "ecdsa", "rsa"] {
+        if !types.contains(&t) {
+            types.push(t);
+        }
+    }
+    let mut presented = Vec::new();
+    for t in types {
+        let mut cmd = Command::new("/usr/bin/ssh-keyscan");
+        cmd.args([
+            "-T",
+            "5",
+            "-t",
+            t,
+            "-p",
+            &host.port.to_string(),
+            &host.address,
+        ]);
+        let out = execute(&mut cmd, b"", Duration::from_secs(12))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.starts_with('#') {
+                continue;
             }
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() >= 3 {
+                if let Some(k) = public_key::parse_line(&format!("{} {}", f[1], f[2]), false) {
+                    presented.push(k);
+                }
+            }
+        }
+        if !presented.is_empty() {
+            break;
+        }
+        // Don't repeat attempts when the server cannot be reached at all.
+        if std::net::ToSocketAddrs::to_socket_addrs(&(host.address.as_str(), host.port))
+            .ok()
+            .and_then(|mut a| a.next())
+            .is_none()
+        {
+            break;
         }
     }
     if presented.is_empty() {
@@ -717,7 +758,7 @@ fn authenticate<'a>(
         last = out.stderr;
         if !is_auth_failure(&last) {
             return Err(if last.is_empty() {
-                "SSH connection failed.".into()
+                "The SSH server closed the connection.".into()
             } else {
                 last
             });

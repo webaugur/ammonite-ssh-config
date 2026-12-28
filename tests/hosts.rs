@@ -54,7 +54,10 @@ impl Server {
                 .unwrap(),
         );
         for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+            if fs::read_to_string(r.join("sshd.log"))
+                .unwrap_or_default()
+                .contains("Server listening")
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
