@@ -44,7 +44,7 @@ fn config_mac_preserves_content_and_is_valid_openssh() {
     assert_eq!(wake::known_mac(&s, &h).as_deref(), Some(OLD));
 
     let out = Command::new("/usr/bin/ssh")
-        .args(["-G", "-F"])
+        .args(["-T", "-G", "-F"])
         .arg(&cfg)
         .arg("thumper")
         .output()
