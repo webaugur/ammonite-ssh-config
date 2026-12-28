@@ -283,7 +283,7 @@ fn known_keys(store: &Store, host: &Host) -> Result<(Vec<PublicKey>, Vec<PublicK
 pub fn check_host(store: &Store, host: &Host) -> Result<HostCheck> {
     host.validate()?;
 
-    let (known, revoked) = known_keys(store, host)?;
+    let known = known_keys(store, host)?.0;
     // Request one host key type at a time. Requesting every type opens several
     // unauthenticated connections, which OpenSSH PerSourcePenalties can block.
     let mut types: Vec<&str> = Vec::new();
@@ -945,7 +945,10 @@ pub fn run(
     let mut retired_all = true;
     for (i, c) in verified.iter().enumerate() {
         let Some(c) = c else { continue };
-        let auth = Auth::Key(target_id.clone());
+        let auth = Auth::Key(Identity {
+            path: store.dir().join(&key.name),
+            passphrase: target_id.passphrase.clone(),
+        });
         let result = (|| {
             let before = decode_remote(&c.run(&auth, READ_SCRIPT)?)?;
             let after = without_key(&before, &original_pub);
