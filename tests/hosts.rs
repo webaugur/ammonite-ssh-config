@@ -123,7 +123,7 @@ fn saved_and_configured_hosts() {
     s.save_host(&h).unwrap();
     assert!(s.save_host(&h).is_err());
     let all = s.all_saved_hosts().unwrap();
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 3); // lab and alias refer to the same endpoint.
     let lab = all.iter().find(|h| h.name == "lab").unwrap();
     assert_eq!(
         (lab.address.as_str(), lab.port, lab.user.as_str()),
@@ -261,7 +261,7 @@ fn distribute_rotate_and_reject_changed_host_keys() {
     .unwrap();
     assert!(!r.success);
     assert_eq!(r.results.len(), 2);
-    assert!(r.results[0].ok);
+    assert!(r.results[0].ok, "{:?}", r);
     assert!(!r.results[1].ok);
     assert_eq!(s.get("id_ed25519").unwrap(), old);
     assert!(fs::read_to_string(&remote_file)

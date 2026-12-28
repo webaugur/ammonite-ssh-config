@@ -1,6 +1,6 @@
 use crate::hosts::{expand_home, Host};
 use crate::public_key::{self, PublicKey};
-use crate::store::{exists, read_regular, KeyInfo, KeyType, Store};
+use crate::store::{exists, read_regular, KeyInfo, Store};
 use crate::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs;
