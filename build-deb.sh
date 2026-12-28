@@ -36,6 +36,7 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Fix crash when selecting or deselecting a host on the Hosts tab.
   * Add Hosts tab with Avahi discovery, manual network scan, and key distribution.
   * Create, import, list, rotate, and remove SSH keys and
     manage the local user's authorized_keys.

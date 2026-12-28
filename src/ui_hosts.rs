@@ -77,6 +77,23 @@ fn same_discovered(saved: &Host, d: &Host) -> bool {
     saved.port == d.port && saved.address.eq_ignore_ascii_case(&d.address)
 }
 
+fn set_host_selected(
+    selected: &RefCell<Vec<Host>>,
+    h: &Host,
+    active: bool,
+    changed: impl FnOnce(),
+) {
+    {
+        let mut s = selected.borrow_mut();
+        s.retain(|x| x != h);
+        if active {
+            s.push(h.clone());
+        }
+    }
+    // The callback reads the selection, so release the mutable borrow first.
+    changed();
+}
+
 impl Ui {
     pub(super) fn refresh_hosts(self: &U) {
         let mut hosts = match self.store.all_saved_hosts() {
@@ -129,12 +146,9 @@ impl Ui {
                     let ui = self.clone();
                     let h = h.clone();
                     check.connect_toggled(move |c| {
-                        let mut s = ui.hosts_ui.selected.borrow_mut();
-                        s.retain(|x| x != &h);
-                        if c.is_active() {
-                            s.push(h.clone());
-                        }
-                        ui.update_host_status();
+                        set_host_selected(&ui.hosts_ui.selected, &h, c.is_active(), || {
+                            ui.update_host_status();
+                        });
                     });
                 }
 
@@ -582,4 +596,32 @@ fn show_password(ui: &U, host: Host, reply: mpsc::Sender<Option<Zeroizing<String
         }
     });
     d.present(Some(&ui.window));
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn toggling_hosts_releases_selection_before_updating_status() {
+        let selected = RefCell::new(Vec::new());
+        let a = Host::new("a", "192.0.2.10", 22, "alice", Source::Config);
+        let b = Host::new("b", "fd00::2", 22, "bob", Source::Saved);
+        let seen = RefCell::new(Vec::new());
+        for (h, active) in [(&a, true), (&b, true), (&a, true), (&a, false), (&b, false)] {
+            set_host_selected(&selected, h, active, || {
+                seen.borrow_mut().push(selected.borrow().clone());
+            });
+        }
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                vec![a.clone()],
+                vec![a.clone(), b.clone()],
+                vec![b.clone(), a.clone()],
+                vec![b.clone()],
+                vec![],
+            ]
+        );
+    }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "ammonite-ssh-config"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "SSH key management for the Ammonite desktop"
 license = "GPL-3.0-or-later"

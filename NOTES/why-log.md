@@ -11,3 +11,5 @@
 - 2026-12-27 — Fixed removal of the previous remote key after rotation: use the activated key path, because the temporary replacement file no longer exists after activation.
 
 - 2026-12-27 — Published and verified ammonite-ssh-config 0.2.0-1 (cebfa2a) and ammonite-desktop 0.4.36-1 (054786eed) in APT gh-pages commit ac6aafca8. All 137 previous .debs preserved (139 total). Live HTTP 200, SHA-256, and GPG checks passed. Eight integration tests passed, including distribution and rotation against a throwaway local sshd. Isolated GUI showed saved, SSH config, and Avahi hosts at 1366x768. No local installation and no ISO rebuild.
+
+- 2026-12-28 — Fixed webaugur/ammonite-ssh-config#1 in 0.2.1-1: the Hosts checkbox callback held a mutable borrow of hosts_ui.selected while update_host_status borrowed it again, causing a RefCell panic and abort. Release the borrow before updating the status, and added a regression test.
