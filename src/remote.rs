@@ -283,6 +283,7 @@ fn known_keys(store: &Store, host: &Host) -> Result<(Vec<PublicKey>, Vec<PublicK
 pub fn check_host(store: &Store, host: &Host) -> Result<HostCheck> {
     host.validate()?;
 
+    let (known, revoked) = known_keys(store, host)?;
     // Request one host key type at a time. Requesting every type opens several
     // unauthenticated connections, which OpenSSH PerSourcePenalties can block.
     let mut types: Vec<&str> = Vec::new();
