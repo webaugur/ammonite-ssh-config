@@ -23,3 +23,18 @@ Remote synchronization and ZeroTier integration are planned for later milestones
     ammonite-ssh-config --ssh-dir /path/to/directory
 
 Tests use temporary directories only. The default directory is ~/.ssh.
+
+## Hosts
+
+The Hosts tab automatically looks for SSH servers announced through Avahi.
+**Scan Network** scans the local private LAN for SSH on port 22 only when clicked.
+**Add Host** saves a host manually in `~/.ssh/ammonite-hosts.json`.
+Hosts already defined in `~/.ssh/config` are also shown; that file is not changed.
+
+Select hosts to distribute an existing key or to regenerate and distribute a key.
+Regeneration installs and verifies the new key on every selected host before
+retiring the old key. If any host fails, the old key remains active and the
+replacement is kept under a separate name.
+
+The package installs `/etc/avahi/services/ammonite-ssh.service`, which announces
+SSH on port 22 through Avahi when avahi-daemon is installed.

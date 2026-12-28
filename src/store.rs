@@ -74,6 +74,7 @@ fn reserved(name: &str) -> bool {
             | "known_hosts.old"
             | "environment"
             | "rc"
+            | crate::hosts::HOSTS_FILE
             | BACKUP_DIR
     )
 }
@@ -811,4 +812,95 @@ fn write_exclusive(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     f.write_all(data)
         .ctx(&format!("Cannot write {}", path.display()))?;
     f.sync_all().ctx(&format!("Cannot save {}", path.display()))
+}
+
+impl Store {
+    pub(crate) fn askpass_path(&self) -> &Path {
+        &self.askpass
+    }
+
+    pub(crate) fn verify_private(&self, path: &Path, passphrase: &str) -> Result<()> {
+        read_regular(path)?;
+        self.derive(path, passphrase).map(|_| ())
+    }
+
+    /// Save a replacement under a separate name until every selected host has
+    /// accepted it. The original key remains active in the meantime.
+    pub fn create_pending(&self, expected: &KeyInfo, passphrase: &str) -> Result<KeyInfo> {
+        let _lock = self.lock()?;
+        let old = self.current(expected)?;
+        let base: String = old.name.chars().take(80).collect();
+        let mut name = format!("{base}_new");
+        let mut i = 2;
+        while exists(&self.private_path(&name)) || exists(&self.public_path(&name)) {
+            name = format!("{base}_new{i}");
+            i += 1;
+        }
+        validate_new_name(&name)?;
+        let staging = self.staging()?;
+        let (private, public) =
+            self.generate(staging.path(), KeyType::Ed25519, &old.comment, passphrase)?;
+        self.install_new(&name, Some(&private), &public)?;
+        self.get(&name)
+    }
+
+    /// Activate a previously distributed replacement and archive the old key.
+    pub fn activate_pending(
+        &self,
+        expected: &KeyInfo,
+        pending: &KeyInfo,
+        swap_local: bool,
+    ) -> Result<(PathBuf, Option<String>)> {
+        let _lock = self.lock()?;
+        let old = self.current(expected)?;
+        let new = self.current(pending)?;
+        let private = read_regular(&self.private_path(&new.name))?;
+        let public = public_key::parse_single(
+            new.public_key
+                .as_deref()
+                .ok_or("Replacement public key is missing.")?,
+            false,
+        )?;
+        let backup = self.backup_copy(&old.name)?;
+        let pp = self.private_path(&old.name);
+        let up = self.public_path(&old.name);
+        let priv_tmp = self.temp_file(&private, 0o600)?;
+        let pub_tmp = self.temp_file(format!("{}\n", public.to_openssh()).as_bytes(), 0o644)?;
+        priv_tmp
+            .persist(&pp)
+            .map_err(|e| format!("Cannot save replacement key: {}", e.error))?;
+        if let Err(e) = pub_tmp.persist(&up) {
+            self.restore_private(&old.name, &backup);
+            return Err(format!("Cannot save replacement public key: {}", e.error));
+        }
+        let mut warnings = Vec::new();
+        for p in [self.private_path(&new.name), self.public_path(&new.name)] {
+            if let Err(e) = fs::remove_file(&p) {
+                warnings.push(format!(
+                    "Could not remove temporary key file {}: {e}.",
+                    p.display()
+                ));
+            }
+        }
+        if swap_local {
+            if let Some(op) = old
+                .public_key
+                .as_deref()
+                .and_then(|s| public_key::parse_single(s, false).ok())
+            {
+                if let Err(e) = self.swap_authorized_locked(&op, &public) {
+                    warnings.push(format!("Local authorized_keys was not updated: {e}."));
+                }
+            }
+        }
+        self.sync_dir();
+        Ok((
+            backup,
+            if warnings.is_empty() {
+                None
+            } else {
+                Some(warnings.join(" "))
+            },
+        ))
+    }
 }

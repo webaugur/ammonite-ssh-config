@@ -8,6 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+#[path = "ui_hosts.rs"]
+mod ui_hosts;
+
 pub const APP_ID: &str = "com.webaugur.AmmoniteSshConfig";
 
 struct Page {
@@ -23,6 +26,7 @@ pub struct Ui {
     stack: adw::ViewStack,
     keys: Page,
     authorized: Page,
+    hosts_ui: ui_hosts::HostsUi,
     key_data: RefCell<Vec<KeyInfo>>,
     auth_data: RefCell<Vec<AuthorizedEntry>>,
     busy: Cell<bool>,
@@ -904,6 +908,8 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
         &[&add],
     );
 
+    let (hosts_ui, hc) = ui_hosts::HostsUi::new();
+
     let stack = adw::ViewStack::new();
     stack.set_enable_transitions(false);
     // Additional pages for remote sync and ZeroTier can be registered here.
@@ -919,8 +925,14 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
         "Authorized Keys",
         "channel-secure-symbolic",
     );
+    stack.add_titled_with_icon(
+        &hosts_ui.page.root,
+        Some("hosts"),
+        "Hosts",
+        "network-server-symbolic",
+    );
     if let Some(p) = initial_page {
-        if p == "keys" || p == "authorized" {
+        if p == "keys" || p == "authorized" || p == "hosts" {
             stack.set_visible_child_name(p);
         }
     }
@@ -957,6 +969,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
         stack,
         keys,
         authorized,
+        hosts_ui,
         key_data: RefCell::new(Vec::new()),
         auth_data: RefCell::new(Vec::new()),
         busy: Cell::new(false),
@@ -976,7 +989,48 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
     }
     {
         let u = ui.clone();
-        refresh.connect_clicked(move |_| u.refresh());
+        refresh.connect_clicked(move |_| {
+            u.refresh();
+            u.refresh_hosts();
+            if u.stack.visible_child_name().as_deref() == Some("hosts") {
+                u.discover_hosts(false);
+            }
+        });
+    }
+    {
+        let u = ui.clone();
+        hc.add.connect_clicked(move |_| u.add_host_dialog(None));
+    }
+    {
+        let u = ui.clone();
+        hc.discover
+            .connect_clicked(move |_| u.discover_hosts(false));
+    }
+    {
+        let u = ui.clone();
+        hc.scan.connect_clicked(move |_| u.discover_hosts(true));
+    }
+    {
+        let u = ui.clone();
+        hc.distribute
+            .connect_clicked(move |_| u.distribute_dialog(false));
+    }
+    {
+        let u = ui.clone();
+        hc.rotate
+            .connect_clicked(move |_| u.distribute_dialog(true));
+    }
+    {
+        let u = ui.clone();
+        ui.stack.connect_visible_child_name_notify(move |s| {
+            if s.visible_child_name().as_deref() == Some("hosts") && !u.hosts_ui.started.get() {
+                u.discover_hosts(false);
+            }
+        });
+    }
+    ui.refresh_hosts();
+    if ui.stack.visible_child_name().as_deref() == Some("hosts") {
+        ui.discover_hosts(false);
     }
 
     let about = gio::SimpleAction::new("about", None);
@@ -1018,6 +1072,8 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
             }
             if u.stack.visible_child_name().as_deref() == Some("authorized") {
                 u.authorize_dialog();
+            } else if u.stack.visible_child_name().as_deref() == Some("hosts") {
+                u.add_host_dialog(None);
             } else {
                 u.create_dialog();
             }

@@ -1,6 +1,6 @@
 [package]
 name = "ammonite-ssh-config"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "SSH key management for the Ammonite desktop"
 license = "GPL-3.0-or-later"
@@ -20,6 +20,9 @@ base64 = "0.22"
 sha2 = "0.10"
 tempfile = "3"
 zeroize = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 lto = "thin"

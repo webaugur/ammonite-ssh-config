@@ -1,7 +1,10 @@
 //! Local SSH key storage. Later milestones (remote sync and ZeroTier) can build
 //! on `Store` without changing how key files are written.
 pub mod authorized;
+pub mod discovery;
+pub mod hosts;
 pub mod public_key;
+pub mod remote;
 pub mod store;
 
 pub type Result<T> = std::result::Result<T, String>;

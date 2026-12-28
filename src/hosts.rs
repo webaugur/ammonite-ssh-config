@@ -1,0 +1,416 @@
+use crate::store::{exists, read_regular, Store};
+use crate::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+
+pub const HOSTS_FILE: &str = "ammonite-hosts.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    Saved,
+    Config,
+    Avahi,
+    Scan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    pub source: Source,
+    #[serde(default)]
+    pub identity: Option<String>,
+    #[serde(default)]
+    pub host_key_alias: Option<String>,
+}
+
+pub fn local_user() -> String {
+    std::env::var("USER").unwrap_or_else(|_| "user".into())
+}
+
+impl Host {
+    pub fn new(name: &str, address: &str, port: u16, user: &str, source: Source) -> Self {
+        Self {
+            name: name.into(),
+            address: address.into(),
+            port,
+            user: user.into(),
+            source,
+            identity: None,
+            host_key_alias: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let a = self.address.as_str();
+        let valid_host = a.parse::<IpAddr>().is_ok()
+            || (!a.is_empty()
+                && a.len() <= 253
+                && !a.starts_with('-')
+                && !a.starts_with('.')
+                && a.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')));
+        if !valid_host {
+            return Err("Enter a valid hostname or IP address.".into());
+        }
+        if self.port == 0 {
+            return Err("Enter a port between 1 and 65535.".into());
+        }
+        if self.user.is_empty()
+            || self.user.starts_with('-')
+            || self.user.len() > 64
+            || !self
+                .user
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
+        {
+            return Err("Enter a valid user name.".into());
+        }
+        if self.name.chars().any(char::is_control) {
+            return Err("The host name contains invalid characters.".into());
+        }
+        Ok(())
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("{}@{}:{}", self.user, self.address, self.port)
+    }
+
+    pub fn same_endpoint(&self, o: &Host) -> bool {
+        self.address.eq_ignore_ascii_case(&o.address) && self.port == o.port && self.user == o.user
+    }
+
+    pub fn known_name(&self) -> String {
+        if let Some(a) = &self.host_key_alias {
+            return a.to_ascii_lowercase();
+        }
+        let a = self.address.to_ascii_lowercase();
+        if self.port == 22 {
+            a
+        } else {
+            format!("[{a}]:{}", self.port)
+        }
+    }
+
+    pub fn source_label(&self) -> &'static str {
+        match self.source {
+            Source::Saved => "Saved",
+            Source::Config => "SSH config",
+            Source::Avahi => "Avahi",
+            Source::Scan => "Network scan",
+        }
+    }
+}
+
+pub fn parse_port(s: &str) -> Result<u16> {
+    match s.trim().parse::<u16>() {
+        Ok(p) if p > 0 => Ok(p),
+        _ => Err("Enter a port between 1 and 65535.".into()),
+    }
+}
+
+impl Store {
+    pub fn saved_hosts(&self) -> Result<Vec<Host>> {
+        let p = self.dir().join(HOSTS_FILE);
+        if !exists(&p) {
+            return Ok(Vec::new());
+        }
+        let data = read_regular(&p)?;
+        serde_json::from_slice(&data).ctx("Cannot read saved hosts")
+    }
+
+    fn write_hosts(&self, hosts: &[Host]) -> Result<()> {
+        let data = serde_json::to_vec_pretty(hosts).ctx("Cannot save hosts")?;
+        let t = self.temp_file(&data, 0o600)?;
+        t.persist(self.dir().join(HOSTS_FILE))
+            .map_err(|e| format!("Cannot save hosts: {}", e.error))?;
+        self.sync_dir();
+        Ok(())
+    }
+
+    /// Saved separately so existing ~/.ssh/config entries, including those used
+    /// by the Wake submenu, remain unchanged.
+    pub fn save_host(&self, host: &Host) -> Result<()> {
+        host.validate()?;
+        let _lock = self.lock()?;
+        let mut hosts = self.saved_hosts()?;
+        if hosts.iter().any(|h| h.same_endpoint(host)) {
+            return Err("This host is already saved.".into());
+        }
+        let mut h = host.clone();
+        h.source = Source::Saved;
+        if h.name.trim().is_empty() {
+            h.name = h.address.clone();
+        }
+        hosts.push(h);
+        self.write_hosts(&hosts)
+    }
+
+    pub fn remove_saved_host(&self, host: &Host) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut hosts = self.saved_hosts()?;
+        hosts.retain(|h| h != host);
+        self.write_hosts(&hosts)
+    }
+
+    pub fn configured_hosts(&self) -> Vec<Host> {
+        let mut blocks = Vec::new();
+        let mut seen = HashSet::new();
+        read_config(
+            self.dir(),
+            &self.dir().join("config"),
+            0,
+            &mut blocks,
+            &mut seen,
+        );
+        let mut aliases: Vec<String> = Vec::new();
+        for b in &blocks {
+            for p in &b.patterns {
+                if !p.contains(['*', '?', '!']) && !aliases.contains(p) {
+                    aliases.push(p.clone());
+                }
+            }
+        }
+        aliases
+            .into_iter()
+            .filter_map(|alias| {
+                let mut address = None;
+                let mut port = None;
+                let mut user = None;
+                let mut identity = None;
+                let mut hka = None;
+                for b in &blocks {
+                    if !b.matches(&alias) {
+                        continue;
+                    }
+                    for (k, v) in &b.values {
+                        match k.as_str() {
+                            "hostname" if address.is_none() => {
+                                address = Some(v.replace("%h", &alias))
+                            }
+                            "port" if port.is_none() => port = Some(v.clone()),
+                            "user" if user.is_none() => user = Some(v.clone()),
+                            "identityfile" if identity.is_none() => identity = Some(v.clone()),
+                            "hostkeyalias" if hka.is_none() => hka = Some(v.clone()),
+                            _ => {}
+                        }
+                    }
+                }
+                let port = match port {
+                    Some(p) => parse_port(&p).ok()?,
+                    None => 22,
+                };
+                let mut h = Host::new(
+                    &alias,
+                    &address.unwrap_or_else(|| alias.clone()),
+                    port,
+                    &user.unwrap_or_else(local_user),
+                    Source::Config,
+                );
+                h.identity = identity;
+                h.host_key_alias = hka;
+                Some(h)
+            })
+            .collect()
+    }
+
+    pub fn all_saved_hosts(&self) -> Result<Vec<Host>> {
+        let mut out = self.saved_hosts()?;
+        for h in self.configured_hosts() {
+            if !out.iter().any(|o| o.same_endpoint(&h)) {
+                out.push(h);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Default, Clone)]
+struct Block {
+    patterns: Vec<String>,
+    disabled: bool,
+    values: Vec<(String, String)>,
+}
+
+impl Block {
+    fn matches(&self, alias: &str) -> bool {
+        if self.disabled {
+            return false;
+        }
+        let mut matched = false;
+        for p in &self.patterns {
+            if let Some(n) = p.strip_prefix('!') {
+                if wildcard(n, alias) {
+                    return false;
+                }
+            } else if wildcard(p, alias) {
+                matched = true;
+            }
+        }
+        matched
+    }
+}
+
+fn wildcard(p: &str, s: &str) -> bool {
+    let p: Vec<char> = p.to_lowercase().chars().collect();
+    let s: Vec<char> = s.to_lowercase().chars().collect();
+    let (mut i, mut j) = (0, 0);
+    let mut star = None;
+    let mut mark = 0;
+    while j < s.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == s[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            i += 1;
+            mark = j;
+        } else if let Some(k) = star {
+            i = k + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
+fn split_directive(line: &str) -> Option<(String, Vec<String>)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let idx = line.find(|c: char| c.is_whitespace() || c == '=')?;
+    let key = line[..idx].to_ascii_lowercase();
+    let mut rest = line[idx..].trim_start();
+    if let Some(r) = rest.strip_prefix('=') {
+        rest = r.trim_start();
+    }
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    for c in rest.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            started = true;
+        } else if !quoted && c == '#' && !started {
+            break;
+        } else if !quoted && c.is_whitespace() {
+            if started {
+                args.push(std::mem::take(&mut cur));
+                started = false;
+            }
+        } else {
+            cur.push(c);
+            started = true;
+        }
+    }
+    if started {
+        args.push(cur);
+    }
+    if args.is_empty() {
+        None
+    } else {
+        Some((key, args))
+    }
+}
+
+pub fn expand_home(p: &str) -> PathBuf {
+    if p == "~" || p.starts_with("~/") {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        if p == "~" {
+            home
+        } else {
+            home.join(&p[2..])
+        }
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+fn include_paths(dir: &Path, pattern: &str) -> Vec<PathBuf> {
+    let p = expand_home(pattern);
+    let p = if p.is_absolute() { p } else { dir.join(p) };
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if name.contains(['*', '?']) {
+        let parent = p.parent().unwrap_or(dir);
+        let mut out: Vec<PathBuf> = fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| wildcard(&name, &e.file_name().to_string_lossy()))
+            .map(|e| e.path())
+            .collect();
+        out.sort();
+        out
+    } else {
+        vec![p]
+    }
+}
+
+fn read_config(
+    dir: &Path,
+    path: &Path,
+    depth: usize,
+    blocks: &mut Vec<Block>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    if depth > 8 || !seen.insert(path.to_path_buf()) {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    // Global options before the first Host apply to every host.
+    let mut current = Block {
+        patterns: vec!["*".into()],
+        ..Default::default()
+    };
+    for line in text.lines() {
+        let Some((k, args)) = split_directive(line) else {
+            continue;
+        };
+        match k.as_str() {
+            "host" => {
+                blocks.push(current);
+                current = Block {
+                    patterns: args,
+                    ..Default::default()
+                };
+            }
+            "match" => {
+                blocks.push(current);
+                current = Block {
+                    disabled: true,
+                    ..Default::default()
+                };
+            }
+            "include" => {
+                for a in args {
+                    for p in include_paths(dir, &a) {
+                        read_config(dir, &p, depth + 1, blocks, seen);
+                    }
+                }
+            }
+            _ => current.values.push((k, args[0].clone())),
+        }
+    }
+    blocks.push(current);
+}
+
+pub fn is_private(ip: Ipv4Addr) -> bool {
+    ip.is_private()
+}

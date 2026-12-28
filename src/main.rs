@@ -4,6 +4,9 @@ use ammonite_ssh_config::store::{askpass_main, Store};
 mod ui;
 
 fn main() -> gtk::glib::ExitCode {
+    if let Some(code) = ammonite_ssh_config::remote::askpass_main() {
+        std::process::exit(code);
+    }
     if let Some(code) = askpass_main() {
         std::process::exit(code);
     }
@@ -22,7 +25,7 @@ fn main() -> gtk::glib::ExitCode {
                 page = Some(args[i].clone());
             }
             "-h" | "--help" => {
-                println!("Usage: ammonite-ssh-config [--ssh-dir DIRECTORY] [--page keys|authorized]\n\nManage SSH keys. The default directory is ~/.ssh.");
+                println!("Usage: ammonite-ssh-config [--ssh-dir DIRECTORY] [--page keys|authorized|hosts]\n\nManage SSH keys. The default directory is ~/.ssh.");
                 return gtk::glib::ExitCode::SUCCESS;
             }
             "--version" => {

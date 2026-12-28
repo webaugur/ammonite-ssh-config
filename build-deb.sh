@@ -29,12 +29,15 @@ install -m 755 "$BIN" "$D/usr/bin/$PKG"
 strip --strip-unneeded "$D/usr/bin/$PKG" 2>/dev/null || true
 install -m 644 "data/$APP_ID.desktop" "$D/usr/share/applications/$APP_ID.desktop"
 install -m 644 "data/$APP_ID.svg" "$D/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+install -D -m 644 data/ammonite-ssh.service "$D/etc/avahi/services/ammonite-ssh.service"
+echo /etc/avahi/services/ammonite-ssh.service > "$D/DEBIAN/conffiles"
 install -m 644 README.md "$D/usr/share/doc/$PKG/README.md"
 install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
-  * Initial release: create, import, list, rotate, and remove SSH keys and
+  * Add Hosts tab with Avahi discovery, manual network scan, and key distribution.
+  * Create, import, list, rotate, and remove SSH keys and
     manage the local user's authorized_keys.
 
  -- David L Norris <dave@webaugur.com>  $(date -R)
@@ -62,7 +65,8 @@ Version: $DEBVER
 Architecture: $ARCH
 Maintainer: David L Norris <dave@webaugur.com>
 Installed-Size: $SIZE
-Depends: $SHLIBS, openssh-client, adwaita-icon-theme
+Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2
+Recommends: avahi-daemon
 Section: utils
 Priority: optional
 Homepage: https://github.com/webaugur/ammonite-ssh-config
