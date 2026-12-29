@@ -75,6 +75,7 @@ fn reserved(name: &str) -> bool {
             | "environment"
             | "rc"
             | crate::hosts::HOSTS_FILE
+            | crate::hosts::HOSTS_BACKUP
             | BACKUP_DIR
     )
 }

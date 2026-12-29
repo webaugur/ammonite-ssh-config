@@ -1,7 +1,16 @@
-# ammonite-ssh-config
+# Ammonite Link
+
+Ammonite Link is the host-sharing app growing out of ammonite-ssh-config. See [docs/DESIGN.md](docs/DESIGN.md).
+
+- `daemon/`: ammonite-linkd, a user daemon on the session bus (com.webaugur.AmmoniteLink.Daemon).
+- `extension/`: GNOME Shell 50 clipboard history. Super+Shift+V opens it.
+- History is stored in `~/.local/share/ammonite-link/clipboard`. The host search export for doclog is `~/.local/share/ammonite-link/search-hosts.json`.
+- `ammonite-link --host ID` opens the Hosts page with that host selected.
+
+## SSH key management
 
 SSH key manager for the Ammonite desktop, written in Rust with GTK4 and libadwaita.
-It appears in the app grid as **SSH Keys**.
+It appears in the app grid as **Ammonite Link**.
 
 ## Features
 

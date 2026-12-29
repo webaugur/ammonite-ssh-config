@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 #[path = "ui_hosts.rs"]
 mod ui_hosts;
 
-pub const APP_ID: &str = "com.webaugur.AmmoniteSshConfig";
+pub const APP_ID: &str = "com.webaugur.AmmoniteLink";
 
 struct Page {
     root: gtk::Box,
@@ -881,14 +881,14 @@ impl Ui {
     }
 }
 
-pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
+pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, host: Option<&str>) {
     if let Some(w) = app.active_window() {
         w.present();
         return;
     }
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("SSH Keys")
+        .title("Ammonite Link")
         .default_width(860)
         .default_height(620)
         .width_request(360)
@@ -909,6 +909,10 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
     );
 
     let (hosts_ui, hc) = ui_hosts::HostsUi::new();
+    if let Some(h) = host.and_then(|id| store.find_host(id).ok().flatten()) {
+        window.set_title(Some(&format!("Ammonite Link — {}", h.name)));
+        hosts_ui.selected.borrow_mut().push(h);
+    }
 
     let stack = adw::ViewStack::new();
     stack.set_enable_transitions(false);
@@ -947,7 +951,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
     header.pack_start(&refresh);
 
     let menu = gio::Menu::new();
-    menu.append(Some("About SSH Keys"), Some("app.about"));
+    menu.append(Some("About Ammonite Link"), Some("app.about"));
     menu.append(Some("Quit"), Some("app.quit"));
     let menu_button = gtk::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
@@ -1038,7 +1042,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>) {
         let w = window.clone();
         about.connect_activate(move |_, _| {
             let a = adw::AboutDialog::builder()
-                .application_name("SSH Keys")
+                .application_name("Ammonite Link")
                 .application_icon(APP_ID)
                 .version(env!("CARGO_PKG_VERSION"))
                 .developer_name("Ammonite")

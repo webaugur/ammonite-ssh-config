@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.ammonite-link" path="/org/gnome/shell/extensions/ammonite-link/">
+    <key name="toggle-clipboard" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;v']</default>
+      <summary>Open clipboard history</summary>
+    </key>
+    <key name="watch-primary" type="b">
+      <default>false</default>
+      <summary>Also record the primary selection</summary>
+    </key>
+    <key name="ignored-apps" type="as">
+      <default>['keepassxc', 'keepass', 'bitwarden', '1password', 'enpass', 'org.gnome.world.secrets', 'seahorse', 'proton pass', 'protonpass']</default>
+      <summary>Do not record copies made while one of these apps has focus</summary>
+    </key>
+  </schema>
+</schemalist>

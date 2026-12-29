@@ -1,0 +1,5 @@
+.ammonite-link-menu { width: 26em; }
+.ammonite-link-scroll { max-height: 24em; }
+.ammonite-link-action { padding: 4px; border-radius: 99px; }
+.ammonite-link-action:hover { background-color: rgba(128,128,128,0.3); }
+.ammonite-link-action .system-status-icon { icon-size: 14px; }

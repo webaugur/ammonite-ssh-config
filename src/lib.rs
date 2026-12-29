@@ -3,6 +3,7 @@
 pub mod authorized;
 pub mod discovery;
 pub mod hosts;
+pub mod link;
 pub mod mac_config;
 pub mod public_key;
 pub mod remote;

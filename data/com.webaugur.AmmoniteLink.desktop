@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ammonite Link
+GenericName=Host and SSH Key Manager
+Comment=Manage hosts and SSH keys
+Exec=/usr/bin/ammonite-link
+Icon=com.webaugur.AmmoniteLink
+Terminal=false
+Categories=GTK;GNOME;Utility;Security;
+Keywords=SSH;key;keys;ed25519;authorized_keys;security;hosts;link;
+StartupNotify=true
+StartupWMClass=com.webaugur.AmmoniteLink

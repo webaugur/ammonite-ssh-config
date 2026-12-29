@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.webaugur.AmmoniteLink.Daemon
+Exec=/usr/bin/ammonite-linkd
+SystemdService=ammonite-linkd.service

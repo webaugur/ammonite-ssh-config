@@ -7,6 +7,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 pub const HOSTS_FILE: &str = "ammonite-hosts.json";
+/// Copy of a pre-0.4 hosts file, kept the first time it is rewritten.
+pub const HOSTS_BACKUP: &str = "ammonite-hosts.json.pre-link";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -29,6 +31,17 @@ pub struct Host {
     pub host_key_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::link::Link>,
+    /// Fields written by newer versions survive a rewrite.
+    #[serde(flatten)]
+    pub extra: crate::link::Extra,
 }
 
 pub fn local_user() -> String {
@@ -46,7 +59,25 @@ impl Host {
             identity: None,
             host_key_alias: None,
             mac: None,
+            id: None,
+            aliases: Vec::new(),
+            addresses: Vec::new(),
+            link: None,
+            extra: Default::default(),
         }
+    }
+
+    /// Stable identifier. Hosts saved before ids existed get one derived from
+    /// the endpoint, which is stored on the next write.
+    pub fn stable_id(&self) -> String {
+        if let Some(id) = &self.id {
+            if crate::link::valid_id(id) {
+                return id.clone();
+            }
+        }
+        use sha2::{Digest, Sha256};
+        let key = format!("{}@{}:{}", self.user, self.address.to_ascii_lowercase(), self.port);
+        Sha256::digest(key.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -128,7 +159,26 @@ impl Store {
     }
 
     fn write_hosts(&self, hosts: &[Host]) -> Result<()> {
-        let data = serde_json::to_vec_pretty(hosts).ctx("Cannot save hosts")?;
+        let path = self.dir().join(HOSTS_FILE);
+        let backup = self.dir().join(HOSTS_BACKUP);
+        if exists(&path) && !exists(&backup) {
+            let old = read_regular(&path)?;
+            let legacy: Vec<Host> = serde_json::from_slice(&old).unwrap_or_default();
+            if legacy.iter().any(|h| h.id.is_none()) {
+                let t = self.temp_file(&old, 0o600)?;
+                t.persist_noclobber(&backup)
+                    .map_err(|e| format!("Cannot back up hosts: {}", e.error))?;
+            }
+        }
+        let hosts: Vec<Host> = hosts
+            .iter()
+            .cloned()
+            .map(|mut h| {
+                h.id = Some(h.stable_id());
+                h
+            })
+            .collect();
+        let data = serde_json::to_vec_pretty(&hosts).ctx("Cannot save hosts")?;
         let t = self.temp_file(&data, 0o600)?;
         t.persist(self.dir().join(HOSTS_FILE))
             .map_err(|e| format!("Cannot save hosts: {}", e.error))?;
@@ -187,8 +237,51 @@ impl Store {
     pub fn remove_saved_host(&self, host: &Host) -> Result<()> {
         let _lock = self.lock()?;
         let mut hosts = self.saved_hosts()?;
-        hosts.retain(|h| h != host);
+        hosts.retain(|h| h != host && !h.same_endpoint(host));
         self.write_hosts(&hosts)
+    }
+
+    /// Attach, change or (with None) remove the sharing section of a host.
+    /// A host known only from ~/.ssh/config is copied into the store first.
+    pub fn set_host_link(&self, host: &Host, link: Option<crate::link::Link>) -> Result<Host> {
+        host.validate()?;
+        let _lock = self.lock()?;
+        let mut hosts = self.saved_hosts()?;
+        let id = host.stable_id();
+        let i = match hosts.iter().position(|h| h.stable_id() == id || h.same_endpoint(host)) {
+            Some(i) => i,
+            None => {
+                let mut h = host.clone();
+                h.source = Source::Saved;
+                if h.name.trim().is_empty() {
+                    h.name = h.address.clone();
+                }
+                hosts.push(h);
+                hosts.len() - 1
+            }
+        };
+        hosts[i].id = Some(hosts[i].stable_id());
+        hosts[i].link = link;
+        self.write_hosts(&hosts)?;
+        Ok(hosts[i].clone())
+    }
+
+    /// Every known host once, with other ~/.ssh/config names for the same
+    /// endpoint collected as aliases.
+    pub fn known_hosts_merged(&self) -> Result<Vec<Host>> {
+        let mut out = self.all_saved_hosts()?;
+        for c in self.configured_hosts() {
+            if let Some(h) = out.iter_mut().find(|h| h.same_endpoint(&c)) {
+                if h.name != c.name && !h.aliases.contains(&c.name) {
+                    h.aliases.push(c.name);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn find_host(&self, id: &str) -> Result<Option<Host>> {
+        Ok(self.all_saved_hosts()?.into_iter().find(|h| h.stable_id() == id))
     }
 
     pub fn configured_hosts(&self) -> Vec<Host> {

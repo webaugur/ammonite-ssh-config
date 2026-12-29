@@ -1,0 +1,11 @@
+{
+  "uuid": "ammonite-link@webaugur.com",
+  "name": "Ammonite Link",
+  "description": "Clipboard history for Ammonite Link, without X11.",
+  "shell-version": [
+    "50"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.ammonite-link",
+  "url": "https://github.com/webaugur/ammonite-ssh-config",
+  "version": 1
+}

@@ -1,6 +1,11 @@
+[workspace]
+members = ["daemon"]
+default-members = [".", "daemon"]
+resolver = "2"
+
 [package]
 name = "ammonite-ssh-config"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "SSH key management for the Ammonite desktop"
 license = "GPL-3.0-or-later"
@@ -12,10 +17,15 @@ path = "src/lib.rs"
 [[bin]]
 name = "ammonite-ssh-config"
 path = "src/main.rs"
+required-features = ["gui"]
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk", "dep:adw"]
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_22"], optional = true }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_9"], optional = true }
 base64 = "0.22"
 sha2 = "0.10"
 tempfile = "3"

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Build the ammonite-ssh-config Debian package without root.
+# Build the ammonite-link and transitional ammonite-ssh-config packages without root.
 # Usage: ./build-deb.sh [outdir]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
-PKG=ammonite-ssh-config
-APP_ID=com.webaugur.AmmoniteSshConfig
+PKG=ammonite-link
+OLD=ammonite-ssh-config
+APP_ID=com.webaugur.AmmoniteLink
+UUID=ammonite-link@webaugur.com
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [ -n "$VERSION" ] || { echo "cannot read version from Cargo.toml" >&2; exit 1; }
 DEBVER="$VERSION-1"
@@ -18,7 +20,9 @@ if [ -x "$RUN_BUILD" ]; then
 else
   cargo build --release --locked --offline -j2
 fi
-BIN="$ROOT/target/release/$PKG"
+BIN="$ROOT/target/release/$OLD"
+DAEMON="$ROOT/target/release/ammonite-linkd"
+[ -x "$DAEMON" ] || { echo "missing $DAEMON" >&2; exit 1; }
 [ -x "$BIN" ] || { echo "missing $BIN" >&2; exit 1; }
 
 STAGE="$(mktemp -d)"
@@ -27,8 +31,18 @@ D="$STAGE/root"
 install -d -m 755 "$D/DEBIAN" "$D/usr/bin" "$D/usr/share/applications" "$D/usr/share/icons/hicolor/scalable/apps" "$D/usr/share/doc/$PKG"
 install -m 755 "$BIN" "$D/usr/bin/$PKG"
 strip --strip-unneeded "$D/usr/bin/$PKG" 2>/dev/null || true
+ln -s "$PKG" "$D/usr/bin/$OLD"
+install -m 755 "$DAEMON" "$D/usr/bin/ammonite-linkd"
 install -m 644 "data/$APP_ID.desktop" "$D/usr/share/applications/$APP_ID.desktop"
-install -m 644 "data/$APP_ID.svg" "$D/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+install -m 644 "data/com.webaugur.AmmoniteSshConfig.svg" "$D/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+install -D -m 644 data/ammonite-linkd.service "$D/usr/lib/systemd/user/ammonite-linkd.service"
+install -d "$D/usr/lib/systemd/user/graphical-session.target.wants"
+ln -s ../ammonite-linkd.service "$D/usr/lib/systemd/user/graphical-session.target.wants/ammonite-linkd.service"
+install -D -m 644 "data/$APP_ID.Daemon.service" "$D/usr/share/dbus-1/services/$APP_ID.Daemon.service"
+install -d "$D/usr/share/gnome-shell/extensions"
+cp -r "extension/$UUID" "$D/usr/share/gnome-shell/extensions/$UUID"
+glib-compile-schemas --strict "$D/usr/share/gnome-shell/extensions/$UUID/schemas"
+install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"
 install -D -m 644 data/ammonite-ssh.service "$D/etc/avahi/services/ammonite-ssh.service"
 echo /etc/avahi/services/ammonite-ssh.service > "$D/DEBIAN/conffiles"
 install -m 644 README.md "$D/usr/share/doc/$PKG/README.md"
@@ -36,6 +50,9 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Rename ammonite-ssh-config to ammonite-link.
+  * Add the unified host store, ammonite-linkd and local clipboard history.
+  * Export hosts for doclog search.
   * Wake sleeping hosts and store MAC addresses in SSH config.
   * Fix crash when selecting or deselecting a host on the Hosts tab.
   * Add Hosts tab with Avahi discovery, manual network scan, and key distribution.
@@ -54,7 +71,7 @@ Package: $PKG
 Architecture: $ARCH
 Description: placeholder
 EOF
-SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -e"$D/usr/bin/$PKG" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
+SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -e"$D/usr/bin/$PKG" -e"$D/usr/bin/ammonite-linkd" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
 [ -n "$SHLIBS" ] || { echo "dpkg-shlibdeps produced no Depends" >&2; exit 1; }
 
 find "$D/usr" -type d -exec chmod 755 {} +
@@ -67,12 +84,16 @@ Version: $DEBVER
 Architecture: $ARCH
 Maintainer: David L Norris <dave@webaugur.com>
 Installed-Size: $SIZE
-Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2
-Recommends: avahi-daemon
+Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse, avahi-daemon, pipewire-bin
+Recommends: freerdp3-sdl, gnome-remote-desktop
+Provides: $OLD (= $DEBVER)
+Breaks: $OLD (<< $DEBVER)
+Replaces: $OLD (<< $DEBVER)
 Section: utils
 Priority: optional
 Homepage: https://github.com/webaugur/ammonite-ssh-config
-Description: SSH key manager for the Ammonite desktop
+Description: Host sharing, clipboard history and SSH key manager for Ammonite
+ Includes the ammonite-linkd user daemon and a GNOME Shell clipboard extension.
  Create, import, list, rotate, and remove SSH keys, and manage which public
  keys are authorized to sign in to the local user's account.
 EOF
@@ -81,3 +102,28 @@ mkdir -p "$OUT"
 DEB="$OUT/$PKG"_"$DEBVER"_"$ARCH".deb
 SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct)" dpkg-deb --root-owner-group -Zxz --build "$D" "$DEB" >/dev/null
 echo "Built: $DEB"
+
+T="$STAGE/trans"
+install -d -m 755 "$T/DEBIAN" "$T/usr/share/doc/$OLD"
+install -m 644 LICENSE "$T/usr/share/doc/$OLD/copyright"
+install -m 644 "$D/usr/share/doc/$PKG/changelog.Debian.gz" "$T/usr/share/doc/$OLD/changelog.Debian.gz"
+find "$T/usr" -type d -exec chmod 755 {} +
+( cd "$T" && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums )
+cat > "$T/DEBIAN/control" <<EOF
+Package: $OLD
+Version: $DEBVER
+Architecture: all
+Maintainer: David L Norris <dave@webaugur.com>
+Installed-Size: $(du -ks "$T/usr" | cut -f1)
+Depends: $PKG (>= $DEBVER)
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/webaugur/ammonite-ssh-config
+Description: transitional package for ammonite-link
+ ammonite-ssh-config has been renamed to ammonite-link. This package pulls in
+ the new name and can be removed afterwards.
+EOF
+chmod 644 "$T/DEBIAN/control"
+TDEB="$OUT/$OLD"_"$DEBVER"_all.deb
+SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct)" dpkg-deb --root-owner-group -Zxz --build "$T" "$TDEB" >/dev/null
+echo "Built: $TDEB"

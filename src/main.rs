@@ -13,6 +13,7 @@ fn main() -> gtk::glib::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut dir: Option<String> = None;
     let mut page: Option<String> = None;
+    let mut host: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -24,12 +25,17 @@ fn main() -> gtk::glib::ExitCode {
                 i += 1;
                 page = Some(args[i].clone());
             }
+            "--host" if i + 1 < args.len() => {
+                i += 1;
+                host = Some(args[i].clone());
+                page = Some("hosts".into());
+            }
             "-h" | "--help" => {
-                println!("Usage: ammonite-ssh-config [--ssh-dir DIRECTORY] [--page keys|authorized|hosts]\n\nManage SSH keys. The default directory is ~/.ssh.");
+                println!("Usage: ammonite-link [--ssh-dir DIRECTORY] [--page keys|authorized|hosts] [--host ID]\n\nManage hosts and SSH keys. The default directory is ~/.ssh.");
                 return gtk::glib::ExitCode::SUCCESS;
             }
             "--version" => {
-                println!("ammonite-ssh-config {}", env!("CARGO_PKG_VERSION"));
+                println!("ammonite-link {}", env!("CARGO_PKG_VERSION"));
                 return gtk::glib::ExitCode::SUCCESS;
             }
             other => {
@@ -53,6 +59,6 @@ fn main() -> gtk::glib::ExitCode {
         .application_id(ui::APP_ID)
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| ui::build(app, store.clone(), page.as_deref()));
-    app.run_with_args(&["ammonite-ssh-config"])
+    app.connect_activate(move |app| ui::build(app, store.clone(), page.as_deref(), host.as_deref()));
+    app.run_with_args(&["ammonite-link"])
 }
