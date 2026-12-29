@@ -69,7 +69,8 @@ export default class AmmoniteLinkExtension extends Extension {
 
     _showPrompt(p) {
         this._dropPrompt();
-        const source = MessageTray.getSystemSource();
+        const source = new MessageTray.Source({title: 'Ammonite Link', iconName: 'computer-symbolic'});
+        Main.messageTray.add(source);
         const n = new MessageTray.Notification({
             source, title: p.title, body: p.body, useBodyMarkup: false,
             urgency: MessageTray.Urgency.CRITICAL, isTransient: true,
@@ -80,6 +81,10 @@ export default class AmmoniteLinkExtension extends Extension {
         n.connect('destroy', () => {
             if (this._prompt?.n === n)
                 this._prompt = null;
+            GLib.idle_add_once(GLib.PRIORITY_DEFAULT, () => {
+                if (Main.messageTray.contains(source))
+                    source.destroy();
+            });
         });
         this._prompt = {id: p.request, n};
         source.addNotification(n);

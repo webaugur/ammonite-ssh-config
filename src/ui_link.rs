@@ -18,6 +18,13 @@ pub(super) struct LinkUi {
     shown_request: RefCell<String>,
 }
 
+fn form(title: &str, action: &str) -> Rc<Form> {
+    let f = form(title, action);
+    f.body.set_width_request(420);
+    f.body.set_spacing(10);
+    f
+}
+
 fn spaced(c: &str) -> String {
     if c.len() == 6 && c.is_ascii() {
         format!("{} {}", &c[..3], &c[3..])
@@ -221,7 +228,7 @@ impl Ui {
         let title = peer.as_ref().map_or("Pair by Address".to_string(), |p| {
             format!("Pair with {}", p.name)
         });
-        let f = Form::new(&title, "Pair");
+        let f = form(&title, "Pair");
         let addr = peer.is_none().then(|| f.entry("IPv4 Address", ""));
         f.body.append(&text_label("Choose what to share. Someone at the other computer must press its power button to accept."));
         let avail = self
@@ -271,7 +278,7 @@ impl Ui {
 
     fn pairing_dialog(self: &U, request: &str) {
         *self.link_ui.shown_request.borrow_mut() = request.to_string();
-        let f = Form::new("Pairing", "Confirm PIN");
+        let f = form("Pairing", "Confirm PIN");
         f.submit.set_visible(false);
         let head = text_label("");
         head.add_css_class("title-2");
@@ -361,7 +368,7 @@ impl Ui {
             } else if !p.outgoing {
                 head.set_text("Pairing request");
                 code.set_text(&spaced(if p.method == "pin" { &p.pin } else { &p.code }));
-                body.set_text(&p.body);
+                body.set_text(p.body.split_once('\n').map_or(p.body.as_str(), |x| x.1));
                 ff.cancel.set_label("Decline");
                 block.set_visible(true);
             } else if p.method == "pin" {
@@ -394,7 +401,7 @@ impl Ui {
     }
 
     fn blocked_dialog(self: &U) {
-        let f = Form::new("Blocked Devices", "Done");
+        let f = form("Blocked Devices", "Done");
         f.cancel.set_visible(false);
         let list = self
             .link_ui
@@ -440,7 +447,7 @@ impl Ui {
         let Some(l) = h.link.clone() else { return };
         let f = Form::new(&h.name, "Done");
         f.cancel.set_visible(false);
-        let fp: String = l.fingerprint.chars().take(32).collect();
+        let fp: String = l.fingerprint.chars().take(24).collect();
         let info = text_label(&format!("{}\nFingerprint {fp}", h.endpoint()));
         info.add_css_class("dim-label");
         f.body.append(&info);
@@ -485,12 +492,13 @@ impl Ui {
             Transport::Direct => "Direct",
             Transport::Ssh => "SSH",
         };
-        let (row, _) = switch_row(
+        let (row, sw) = switch_row(
             "Transport",
             &format!("{t} · Choosing SSH is coming soon"),
             false,
             false,
         );
+        sw.set_visible(false);
         f.body.append(&row);
         f.body
             .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
