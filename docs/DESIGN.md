@@ -589,7 +589,26 @@ Ammonite Link works without doclog.
   dependency and headless machines have no unlocked keyring.
 - The restricted key runs /usr/bin/ammonite-linkd --ssh-relay PEER, which
   reaches only that peer's authenticated channel. The SSH client side is #86.
-- The authenticated channel carries one request per connection (ping, clip).
-- Only clipboard sharing is implemented. Input, audio, screen, workspace and
+- The authenticated channel carries one request per connection (ping, clip, input, focus).
+- Input and clipboard sharing are implemented. Audio, screen, workspace and
   transport selection are shown disabled. RDP material is carried by the
   protocol but not produced yet.
+
+## 17. Input implementation (#82)
+
+- The computer that starts pairing controls the other. The controlled side
+  authorizes the controller's Lan Mouse fingerprint; the controller adds a
+  client on the right edge, or the first free one. The edge is set per host.
+- After pairing, and whenever it changes, both sides exchange their Lan Mouse
+  fingerprint, port and toggle over the authenticated channel ("input").
+  Entries exist only while both toggles are on.
+- ammonite-linkd starts lan-mouse.service while input is in use and stops it
+  afterwards, unless the user had started it. It edits over IPC while Lan Mouse
+  runs and edits config.toml while it is stopped. Input is offered only in a
+  graphical session.
+- Managed entries are tagged by their hook command or an "ammonite-link:"
+  description, because Lan Mouse drops unknown fields when it saves.
+- Hooks run "ammonite-link ctl hook enter|leave HOST". Lan Mouse has hooks only
+  on the controller, so focus is forwarded to the peer ("focus"). Status shows
+  active_input and the InputFocus signal fires. The clipboard follows on entry
+  and return.

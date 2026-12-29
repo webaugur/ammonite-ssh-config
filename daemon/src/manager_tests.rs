@@ -62,7 +62,18 @@ const HOSTKEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
 fn node(name: &str, f: Fake, window: u32) -> Node {
+    node_with(name, f, window, false)
+}
+
+fn node_with(name: &str, f: Fake, window: u32, mouse: bool) -> Node {
     let t = tempfile::tempdir().unwrap();
+    let input = mouse.then(|| {
+        let dir = t.path().join("lm");
+        std::fs::create_dir(&dir).unwrap();
+        let b = if name == "A" { "YWJj" } else { "ZGVm" };
+        std::fs::write(dir.join("lan-mouse.pem"), format!("-----BEGIN CERTIFICATE-----\n{b}\n-----END CERTIFICATE-----")).unwrap();
+        crate::input::Setup { dir, socket: t.path().join("s"), hook: "ammonite-link".into(), launch: crate::input::Launch::FileOnly }
+    });
     let data = t.path().join("data");
     std::fs::create_dir(&data).unwrap();
     std::fs::write(t.path().join("hk"), HOSTKEY).unwrap();
@@ -83,11 +94,12 @@ fn node(name: &str, f: Fake, window: u32) -> Node {
             default_on: DEFAULT_ON,
             relay: None,
             lan_mouse_cert: None,
+            input,
             host_key: t.path().join("hk"),
         },
         move |e| {
             let s = match e {
-                Event::Changed => return,
+                Event::Changed | Event::Focus(_) => return,
                 Event::Prompt(_) => "prompt".into(),
                 Event::PromptDone(_) => "done".into(),
                 Event::Clip(_, d) => format!("clip {}", String::from_utf8_lossy(&d)),
@@ -273,4 +285,37 @@ fn switches_and_scope() {
             .len(),
         95
     );
+}
+
+#[test]
+fn input_follows_pairing() {
+    let (a, b) = (node_with("A", Fake::default(), 30, true), node_with("B", Fake::default(), 30, true));
+    a.m.pair(&format!("127.0.0.1:{}", b.m.status().port), vec!["input".into(), "clipboard".into()]).unwrap();
+    wait(&b, "waiting");
+    b.f.press();
+    let (ha, hb) = (wait(&a, "paired").host_id, wait(&b, "paired").host_id);
+    let cfg = |n: &Node| std::fs::read_to_string(n._t.path().join("lm/config.toml")).unwrap_or_default();
+    let until = |f: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if f() { return; }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        panic!("timed out: {} / {}", cfg(&a), cfg(&b));
+    };
+    until(&|| cfg(&a).contains(&format!("ctl hook enter {ha}")) && cfg(&b).contains(&format!("ammonite-link:{hb}")));
+    assert!(cfg(&a).contains("right") && !cfg(&b).contains("clients"));
+    a.m.call("set", &json!({"host": ha, "feature": "edge", "value": "top"})).unwrap();
+    until(&|| cfg(&a).contains("top"));
+    a.m.note_clip(Some(("text/plain", b"follow")));
+    a.m.call("hook", &json!({"kind": "enter", "host": ha})).unwrap();
+    assert_eq!(a.m.status().active_input, ha);
+    until(&|| b.m.status().active_input == hb && b.ev.lock().unwrap().contains(&"clip follow".to_string()));
+    a.m.call("hook", &json!({"kind": "leave", "host": ha})).unwrap();
+    until(&|| b.m.status().active_input.is_empty());
+    b.m.set_feature(&hb, "input", "off").unwrap();
+    until(&|| !cfg(&b).contains("ammonite-link:") && !cfg(&a).contains("clients"));
+    b.m.set_feature(&hb, "input", "on").unwrap();
+    until(&|| cfg(&a).contains("clients"));
+    a.m.unpair(&ha).unwrap();
+    until(&|| !cfg(&a).contains("clients"));
 }

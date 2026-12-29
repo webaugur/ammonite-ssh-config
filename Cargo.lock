@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "ammonite-linkd"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes-gcm",
  "ammonite-ssh-config",
@@ -64,13 +64,14 @@ dependencies = [
  "sha2",
  "spake2",
  "tempfile",
+ "toml",
  "x25519-dalek",
  "zeroize",
 ]
 
 [[package]]
 name = "ammonite-ssh-config"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64",
  "gtk4",

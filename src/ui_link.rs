@@ -2,7 +2,7 @@
 use super::*;
 use crate::linkctl;
 use ammonite_ssh_config::hosts::Host;
-use ammonite_ssh_config::link::{cap_label, Audio, Pairing, Peer, Status, Transport, CAPS};
+use ammonite_ssh_config::link::{cap_label, Audio, Edge, Pairing, Peer, Status, Transport, CAPS};
 use serde_json::{json, Value};
 
 pub(super) struct LinkUi {
@@ -177,6 +177,8 @@ impl Ui {
         l.blocked.set_visible(!s.blocked.is_empty());
         let note = if !s.error.is_empty() {
             s.error.clone()
+        } else if !s.input_error.is_empty() {
+            s.input_error.clone()
         } else if !s.sharing {
             "Sharing is off. This computer is hidden from the network.".into()
         } else if s.announced {
@@ -242,8 +244,12 @@ impl Ui {
         for c in CAPS {
             let ok = avail.iter().any(|a| a == c)
                 && peer.as_ref().is_none_or(|p| p.caps.iter().any(|x| x == c));
-            let label = if ok {
+            let label = if ok && c == "input" {
+                format!("{} (control it from this computer)", cap_label(c))
+            } else if ok {
                 cap_label(c).to_string()
+            } else if c == "input" {
+                format!("{} (needs a desktop session)", cap_label(c))
             } else {
                 format!("{} (coming soon)", cap_label(c))
             };
@@ -476,16 +482,50 @@ impl Ui {
             };
             let ready = avail.iter().any(|a| a == c);
             let granted = l.granted.iter().any(|g| g == c);
-            let note = if !ready {
+            let role = if l.input_control {
+                format!("Control {} from this computer", h.name)
+            } else {
+                format!("Let {} control this computer", h.name)
+            };
+            let note = if !ready && c == "input" {
+                "Needs a desktop session and Lan Mouse"
+            } else if !ready {
                 "Coming soon"
             } else if !granted {
                 "Not approved when pairing"
+            } else if c == "input" {
+                role.as_str()
             } else {
                 ""
             };
             let (row, s) = switch_row(cap_label(c), note, on, ready && granted);
             wire(&s, c);
             f.body.append(&row);
+            if c == "input" && ready && granted && l.input_control {
+                let (row, sw) = switch_row("Screen edge", "Move the pointer across this edge", false, true);
+                sw.set_visible(false);
+                let d = gtk::DropDown::from_strings(&["Right", "Left", "Top", "Bottom"]);
+                d.set_valign(gtk::Align::Center);
+                d.update_property(&[gtk::accessible::Property::Label("Screen edge")]);
+                let cur = Edge::ALL.iter().position(|e| *e == l.input_edge).unwrap_or(0) as u32;
+                d.set_selected(cur);
+                let (ui, id, last) = (self.clone(), id.clone(), Cell::new(cur));
+                d.connect_selected_notify(move |d| {
+                    let n = d.selected();
+                    let Some(e) = Edge::ALL.get(n as usize) else { return };
+                    if n == last.get() {
+                        return;
+                    }
+                    let args = json!({"host": id, "feature": "edge", "value": e.as_str()});
+                    if ui.link_call("set", args).is_some() {
+                        last.set(n);
+                    } else {
+                        d.set_selected(last.get());
+                    }
+                });
+                row.append(&d);
+                f.body.append(&row);
+            }
         }
         let t = match l.transport {
             Transport::Auto => "Automatic",

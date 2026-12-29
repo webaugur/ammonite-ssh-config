@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod discovery;
 pub mod firstboot;
 pub mod fsutil;
+pub mod input;
 pub mod limits;
 pub mod manager;
 pub mod notify;

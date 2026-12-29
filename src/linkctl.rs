@@ -56,7 +56,10 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl pin REQUEST PIN
   ammonite-link ctl cancel|decline|block REQUEST
   ammonite-link ctl unblock ID
-  ammonite-link ctl set HOST clipboard|ssh on|off
+  ammonite-link ctl set HOST input|clipboard|ssh on|off
+  ammonite-link ctl input on|off HOST
+  ammonite-link ctl edge HOST left|right|top|bottom
+  ammonite-link ctl hook enter|leave HOST
   ammonite-link ctl ping HOST
   ammonite-link ctl unpair HOST";
 
@@ -100,6 +103,12 @@ fn run(args: &[String]) -> Result<(), String> {
             if !s.error.is_empty() {
                 println!("{}", s.error);
             }
+            if !s.active_input.is_empty() {
+                println!("input active: {} ({})", s.active_input, s.input_direction);
+            }
+            if !s.input_error.is_empty() {
+                println!("{}", s.input_error);
+            }
             for p in &s.peers {
                 println!(
                     "found {} {} {}:{} [{}]",
@@ -135,8 +144,14 @@ fn run(args: &[String]) -> Result<(), String> {
             for h in hosts {
                 let extra = match &h.link {
                     Some(l) => format!(
-                        "paired clipboard={} ssh={}",
-                        l.sharing.clipboard, l.ssh_shell_access
+                        "paired clipboard={} ssh={} input={}",
+                        l.sharing.clipboard,
+                        l.ssh_shell_access,
+                        match (l.sharing.input, l.input_control) {
+                            (false, _) => "off",
+                            (true, true) => l.input_edge.as_str(),
+                            (true, false) => "controlled",
+                        }
                     ),
                     None => "not paired".into(),
                 };
@@ -146,10 +161,14 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         [op @ ("sharing" | "receive"), v] => call(op, json!({"on": onoff(v)?}))?,
         ["pair", t, caps @ ..] => {
-            let caps = if caps.is_empty() {
-                vec!["clipboard"]
+            let caps: Vec<String> = if caps.is_empty() {
+                let s = status()?;
+                match s.peers.iter().find(|p| p.id == *t) {
+                    Some(p) => s.available.into_iter().filter(|c| p.caps.contains(c)).collect(),
+                    None => s.available,
+                }
             } else {
-                caps.to_vec()
+                caps.iter().map(|c| c.to_string()).collect()
             };
             call("pair", json!({"target": t, "caps": caps}))?
         }
@@ -157,6 +176,9 @@ fn run(args: &[String]) -> Result<(), String> {
         [op @ ("cancel" | "decline" | "block"), r] => call(op, json!({"request": r}))?,
         ["unblock", id] => call("unblock", json!({"id": id}))?,
         ["set", h, f, v] => call("set", json!({"host": h, "feature": f, "value": v}))?,
+        ["input", v, h] => call("set", json!({"host": h, "feature": "input", "value": v}))?,
+        ["edge", h, v] => call("set", json!({"host": h, "feature": "edge", "value": v}))?,
+        ["hook", k, h] => call("hook", json!({"kind": k, "host": h}))?,
         [op @ ("ping" | "unpair"), h] => call(op, json!({"host": h}))?,
         _ => return Err(USAGE.into()),
     };

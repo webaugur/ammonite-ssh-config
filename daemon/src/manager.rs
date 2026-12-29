@@ -28,6 +28,8 @@ pub enum Event {
     Prompt(Pairing),
     PromptDone(String),
     Clip(String, Vec<u8>),
+    /// Host id now sharing input, or empty.
+    Focus(String),
 }
 
 pub struct Config {
@@ -43,6 +45,7 @@ pub struct Config {
     pub default_on: bool,
     pub relay: Option<PathBuf>,
     pub lan_mouse_cert: Option<PathBuf>,
+    pub input: Option<crate::input::Setup>,
     pub host_key: PathBuf,
 }
 
@@ -92,6 +95,7 @@ pub struct Manager {
     conns: AtomicUsize,
     sending: Mutex<std::collections::HashSet<String>>,
     store_lock: Mutex<()>,
+    input: std::sync::OnceLock<imp::Input>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,7 +188,7 @@ fn describe(p: &mut Pairing) {
 }
 
 impl Manager {
-    pub fn new(cfg: Config, events: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
+    pub fn new(mut cfg: Config, events: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
         let set = std::fs::read(cfg.data.join("settings.json"))
             .ok()
             .and_then(|d| serde_json::from_slice(&d).ok())
@@ -193,7 +197,9 @@ impl Manager {
                 receive: true,
                 blocked: Vec::new(),
             });
+        let setup = cfg.input.take();
         let m = Arc::new(Self {
+            input: Default::default(),
             inner: Mutex::new(Inner {
                 set,
                 peers: vec![],
@@ -214,6 +220,9 @@ impl Manager {
             sending: Mutex::default(),
             store_lock: Mutex::new(()),
         });
+        if let Some(s) = setup {
+            m.start_input(s);
+        }
         m.serve_relay();
         m.apply();
         m
@@ -272,6 +281,7 @@ impl Manager {
 
     /// Bring the listener and the announcement in line with the settings.
     pub fn apply(self: &Arc<Self>) {
+        self.kick_input();
         let any = !self.paired().is_empty();
         let want = {
             let i = self.lock();
@@ -300,6 +310,7 @@ impl Manager {
 
     fn listen(self: &Arc<Self>) -> Result<()> {
         let (id, _) = self.identity()?;
+        let caps = self.available();
         let mut i = self.lock();
         if i.listener.is_none() {
             let l = TcpListener::bind(self.cfg.bind)
@@ -343,7 +354,7 @@ impl Manager {
             name: self.cfg.name.clone(),
             port: i.listener.as_ref().map_or(0, |l| l.port),
             version: discovery::VERSION,
-            caps: AVAILABLE.iter().map(|s| s.to_string()).collect(),
+            caps,
             fingerprint: fp[..16].into(),
             ..Default::default()
         };
@@ -361,6 +372,7 @@ impl Manager {
                     if i.generation == g {
                         i.peers = p;
                         drop(i);
+                        a.kick_input();
                         a.changed();
                     }
                 }),
@@ -396,9 +408,10 @@ impl Manager {
     }
 
     pub fn status(&self) -> Status {
+        let available = self.available();
         let i = self.lock();
         let public = i.identity.as_ref().map(|(d, _)| d.public());
-        Status {
+        let mut st = Status {
             id: public.map(|p| crypto::id_of(&p)).unwrap_or_default(),
             name: self.cfg.name.clone(),
             fingerprint: public.map(|p| crypto::fingerprint(&p)).unwrap_or_default(),
@@ -407,13 +420,17 @@ impl Manager {
             listening: i.listener.is_some(),
             port: i.listener.as_ref().map_or(0, |l| l.port),
             announced: i.announced,
-            available: AVAILABLE.iter().map(|s| s.to_string()).collect(),
+            available,
             peers: i.peers.clone(),
             blocked: i.set.blocked.clone(),
             pairing: i.pairing.clone(),
             dropped: i.limits.dropped,
             error: i.error.clone(),
-        }
+            ..Default::default()
+        };
+        drop(i);
+        self.input_status(&mut st);
+        st
     }
 
     fn spawn_conn(self: &Arc<Self>, s: Stream, from: Option<IpAddr>, relay: Option<String>) {
@@ -487,6 +504,10 @@ impl Manager {
                 let key = secrets.get(l.secret_ref.as_deref().unwrap_or(""))?;
                 proto::accept(&mut w, &raw, &key[..], until)?;
                 let req: Request = w.open(after(10))?;
+                if req.op == "input" || req.op == "focus" {
+                    let r = self.input_request(&peer, &req.op, &req.mime);
+                    return w.seal(&r.unwrap_or_else(|| "off".into()));
+                }
                 let reply = match req.op.as_str() {
                     "ping" => "ok",
                     "clip" => {
@@ -497,6 +518,8 @@ impl Manager {
                                 if l.sharing.clipboard
                                     && l.granted.iter().any(|c| c == "clipboard") =>
                             {
+                                self.note_clip(Some((&req.mime, &data)));
+                                self.clip_known(&peer, &data);
                                 (self.events)(Event::Clip(req.mime, data));
                                 "ok"
                             }
@@ -583,7 +606,8 @@ impl Manager {
             until,
         )?;
         let peer = crypto::id_of(&a.peer_key);
-        if a.caps.iter().any(|c| !AVAILABLE.contains(&c.as_str())) {
+        let avail = self.available();
+        if a.caps.iter().any(|c| !avail.contains(c)) {
             proto::refuse(&mut w, "unavailable");
             return Ok(());
         }
@@ -725,7 +749,8 @@ impl Manager {
 
     pub fn pair(self: &Arc<Self>, target: &str, caps: Vec<String>) -> Result<String> {
         proto::check_caps(&caps)?;
-        if caps.iter().any(|c| !AVAILABLE.contains(&c.as_str())) {
+        let avail = self.available();
+        if caps.iter().any(|c| !avail.contains(c)) {
             return Err("That feature is not available yet.".into());
         }
         let peer = {
@@ -964,6 +989,13 @@ impl Manager {
         l.link_port = a.peer.port;
         l.secret_ref = Some(r.into());
         l.lan_mouse_fingerprint = valid_fp(&m.lan_mouse);
+        if has("input") {
+            l.input_control = initiator;
+            l.peer_host = a.peer.host.clone();
+            if initiator {
+                l.input_edge = self.free_edge();
+            }
+        }
         l.rdp_fingerprint = valid_fp(&m.rdp);
         let alias = format!("ammonite-link-{peer}");
         if m.host_key.is_some() {
@@ -1020,10 +1052,16 @@ impl Manager {
             h.link = None;
             Ok(())
         })?;
+        self.forget_input(&l.peer_id);
         Ok(())
     }
 
     fn set_feature(&self, id: &str, f: &str, v: &str) -> Result<()> {
+        if f == "edge" {
+            self.set_edge(id, v)?;
+            self.kick_input();
+            return Ok(());
+        }
         let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (_, l) = self.by_host(id)?;
         let on = v == "on" || v == "true";
@@ -1050,6 +1088,15 @@ impl Manager {
                         _ => return Err("Use auto, direct or ssh.".into()),
                     }
                 }
+                "input" => {
+                    if on && self.input.get().is_none() {
+                        return Err("Input sharing needs a desktop session and Lan Mouse.".into());
+                    }
+                    if on && !imp::granted(l) {
+                        return Err("This was not approved when pairing. Pair again to add it.".into());
+                    }
+                    l.sharing.input = on;
+                }
                 "clipboard" => {
                     if on && !l.granted.iter().any(|c| c == f) {
                         return Err(
@@ -1062,6 +1109,7 @@ impl Manager {
             }
             Ok(())
         })?;
+        self.kick_input();
         Ok(())
     }
 
@@ -1111,6 +1159,7 @@ impl Manager {
 
     /// Send a local copy to every peer with clipboard sharing on. No queueing.
     pub fn send_clip(self: &Arc<Self>, mime: &str, data: &[u8]) {
+        self.note_clip(Some((mime, data)));
         if !self.lock().set.sharing {
             return;
         }
@@ -1121,8 +1170,10 @@ impl Manager {
             }
             let (me, mime, data) = (self.clone(), mime.to_string(), data.clone());
             std::thread::spawn(move || {
-                if let Err(e) = me.request(&h, &l, "clip", &mime, Some(&data)) {
-                    eprintln!("Clipboard not sent: {e}");
+                match me.request(&h, &l, "clip", &mime, Some(&data)) {
+                    Ok(r) if r == "ok" => me.clip_known(&l.peer_id, &data),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("Clipboard not sent: {e}"),
                 }
                 me.sending.lock().unwrap().remove(&l.peer_id);
             });
@@ -1192,6 +1243,7 @@ impl Manager {
                 self.set_feature(&s("host"), &s("feature"), &s("value"))?;
                 self.changed();
             }
+            "hook" => self.hook(&s("kind"), &s("host"))?,
             "ping" => {
                 let (h, l) = self.by_host(&s("host"))?;
                 return Ok(json!({ "reply": self.request(&h, &l, "ping", "", None)? }));
@@ -1242,6 +1294,9 @@ pub fn relay(peer: &str) -> Result<()> {
         }
     }
 }
+
+#[path = "manager_input.rs"]
+mod imp;
 
 #[cfg(test)]
 #[path = "manager_tests.rs"]

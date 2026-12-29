@@ -1,7 +1,7 @@
 use ammonite_linkd::clipboard::{self, Added, History, Limits};
 use ammonite_linkd::confirm::{Confirmer, Helper};
 use ammonite_linkd::manager::{self, Event, Manager};
-use ammonite_linkd::{crypto, firstboot, fsutil, notify, search, Result};
+use ammonite_linkd::{crypto, firstboot, fsutil, input, notify, search, Result};
 use ammonite_ssh_config::link::Pairing;
 use ammonite_ssh_config::store::Store;
 use gio::glib::{self, Variant};
@@ -33,6 +33,7 @@ const XML: &str = r#"<node>
   <signal name="Changed"/>
   <signal name="Prompt"><arg type="s"/></signal>
   <signal name="PromptDone"><arg type="s"/></signal>
+  <signal name="InputFocus"><arg type="s"/></signal>
 </interface>
 <interface name="com.webaugur.AmmoniteLink.Clipboard1">
   <method name="Add"><arg name="mime" type="s" direction="in"/><arg name="data" type="ay" direction="in"/><arg name="offered" type="as" direction="in"/><arg name="id" type="s" direction="out"/><arg name="skipped" type="s" direction="out"/></method>
@@ -94,6 +95,7 @@ fn emit(c: &gio::DBusConnection, iface: &str, sig: &str) {
 
 impl State {
     fn refresh(&self, c: &gio::DBusConnection) -> Result<()> {
+        self.link.kick_input();
         if search::export(&self.dir, &self.store.known_hosts_merged()?)? {
             emit(c, DAEMON, "HostsChanged");
         }
@@ -150,20 +152,31 @@ impl State {
                     Added::Stored(id) => {
                         let echo =
                             self.echoed.borrow_mut().take() == Some(crypto::hash("clip", &[data]));
-                        if !echo && !primary {
+                        if primary {
+                            self.link.note_clip(None);
+                        } else if !echo {
                             if let Ok((mime, _)) = h.get(&id) {
                                 self.link.send_clip(&mime, data);
                             }
                         }
                         out = Some((id, "").to_variant())
                     }
-                    Added::Skipped(why) => return Ok(Some(("", why).to_variant())),
+                    Added::Skipped(why) => {
+                        self.link.note_clip(None);
+                        return Ok(Some(("", why).to_variant()));
+                    }
                 }
             }
             "SetPinned" => h.set_pinned(&arg::<String>(p, 0)?, arg(p, 1)?)?,
             "Delete" => h.delete(&arg::<String>(p, 0)?)?,
-            "Clear" => h.clear()?,
-            "SetPaused" => h.set_paused(arg(p, 0)?)?,
+            "Clear" => {
+                self.link.note_clip(None);
+                h.clear()?
+            }
+            "SetPaused" => {
+                self.link.note_clip(None);
+                h.set_paused(arg(p, 0)?)?
+            }
             _ => return Err(format!("Unknown method {method}.")),
         }
         emit(c, CLIP, "Changed");
@@ -187,6 +200,7 @@ fn run() -> Result<()> {
     let mut test_port: Option<u16> = None;
     let mut name: Option<String> = None;
     let mut window = 30u32;
+    let mut test_mouse: Option<u16> = None;
     match args.first().map(String::as_str) {
         Some("--system-keygen") if args.len() == 1 => {
             println!(
@@ -237,6 +251,7 @@ fn run() -> Result<()> {
             "--test-bus" => system_bus = Some(v.into()),
             "--test-port" => test_port = Some(v.parse().map_err(|_| "Bad port.")?),
             "--test-name" => name = Some(v.into()),
+            "--test-lan-mouse" => test_mouse = Some(v.parse().map_err(|_| "Bad port.")?),
             "--test-window" => window = v.parse::<u32>().map_err(|_| "Bad window.")?.clamp(3, 30),
             _ => return Err("Unknown arguments. Try --help.".into()),
         }
@@ -296,6 +311,31 @@ fn run() -> Result<()> {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         });
+    let exe = std::env::current_exe().unwrap_or_default();
+    let beside = |n: &str| exe.with_file_name(n);
+    let hook = ["ammonite-link", "ammonite-ssh-config"]
+        .into_iter()
+        .map(beside)
+        .find(|p| p.exists())
+        .unwrap_or_else(|| "/usr/bin/ammonite-link".into());
+    let graphical = ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
+    // Tests only ever get dummy backends.
+    let launch = match test_mouse {
+        Some(p) if testing => Some(input::Launch::Dummy(p)),
+        _ if testing || offline => None,
+        _ if graphical && std::path::Path::new("/usr/bin/lan-mouse").exists() => {
+            Some(input::Launch::Systemd)
+        }
+        _ => None,
+    };
+    let mouse = launch.map(|launch| input::Setup {
+        dir: cfg_home.join("lan-mouse"),
+        socket: manager::relay_path().with_file_name("lan-mouse-socket.sock"),
+        hook: hook.to_string_lossy().into(),
+        launch,
+    });
     let link = Manager::new(
         manager::Config {
             store: store.clone(),
@@ -313,11 +353,13 @@ fn run() -> Result<()> {
             window: if testing { window } else { 30 },
             default_on: manager::DEFAULT_ON && !offline,
             relay: Some(manager::relay_path()),
+            input: mouse,
             lan_mouse_cert: Some(cfg_home.join("lan-mouse/lan-mouse.pem")),
             host_key: "/etc/ssh/ssh_host_ed25519_key.pub".into(),
         },
         move |e| match e {
             Event::Changed => emit(&c2, LINK, "Changed"),
+            Event::Focus(id) => signal(&c2, LINK, "InputFocus", &id),
             Event::Prompt(p) => prompt(&c2, &s2, &p),
             Event::PromptDone(r) => {
                 signal(&c2, LINK, "PromptDone", &r);

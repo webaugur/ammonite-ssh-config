@@ -31,6 +31,27 @@ pub enum Transport {
     Ssh,
 }
 
+/// Screen edge that leads to a controlled host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Right,
+    Left,
+    Top,
+    Bottom,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Right, Edge::Left, Edge::Top, Edge::Bottom];
+    pub fn as_str(self) -> &'static str {
+        match self { Edge::Right => "right", Edge::Left => "left", Edge::Top => "top", Edge::Bottom => "bottom" }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.as_str() == s)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sharing {
@@ -71,11 +92,26 @@ pub struct Link {
     /// TCP port of the peer's daemon.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub link_port: u16,
+    /// This machine controls the peer: it started the pairing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub input_control: bool,
+    #[serde(skip_serializing_if = "is_right")]
+    pub input_edge: Edge,
+    /// The peer's Lan Mouse UDP port.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lan_mouse_port: u16,
+    /// The peer's hostname, from pairing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub peer_host: String,
     /// Name of an entry in the separate secrets store, never the secret itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn is_right(e: &Edge) -> bool {
+    *e == Edge::Right
 }
 
 fn is_zero(n: &u16) -> bool {
@@ -85,7 +121,7 @@ fn is_zero(n: &u16) -> bool {
 pub const DEFAULT_PORT: u16 = 47820;
 pub const CAPS: [&str; 5] = ["input", "clipboard", "audio", "screen", "workspace"];
 /// Capabilities that work in this version.
-pub const AVAILABLE: [&str; 1] = ["clipboard"];
+pub const AVAILABLE: [&str; 2] = ["input", "clipboard"];
 
 pub fn cap_label(c: &str) -> &'static str {
     match c {
@@ -166,6 +202,11 @@ pub struct Status {
     pub pairing: Option<Pairing>,
     pub dropped: u64,
     pub error: String,
+    /// Host id of the peer sharing input right now.
+    pub active_input: String,
+    /// "outgoing" while controlling it, "incoming" while controlled by it.
+    pub input_direction: String,
+    pub input_error: String,
 }
 
 impl Link {
