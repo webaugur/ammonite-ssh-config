@@ -19,9 +19,9 @@ pub(super) struct LinkUi {
 }
 
 fn form(title: &str, action: &str) -> Rc<Form> {
-    let f = form(title, action);
-    f.body.set_width_request(420);
+    let f = Form::new(title, action);
     f.body.set_spacing(10);
+    f.body.set_size_request(440, -1);
     f
 }
 

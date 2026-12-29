@@ -179,7 +179,7 @@ fn describe(p: &mut Pairing) {
         );
     } else {
         p.title = format!("Pairing code {}", spaced(&p.code));
-        p.body = format!("{who} Check that this code matches, then press this computer's power button within {} seconds to accept.", spaced(&p.code), p.seconds);
+        p.body = format!("{who} Check that this code matches, then press this computer's power button within {} seconds to accept.", p.seconds);
     }
 }
 
