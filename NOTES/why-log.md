@@ -37,3 +37,5 @@
 - 2026-12-29 (Indiana, #82): Built ammonite-link 0.4.0-1 from 89cc0c6 into packaging/out (not published). 52 cargo tests passed (27 new). Sandboxed two-peer test with mocked Avahi, logind and polkit and a FIFO standing in for the power button: 25 checks plus 4 GNOME Shell checks passed. The 23 earlier sandbox checks still pass. Not yet run against real Avahi, a real power button, real logind/polkit or a real first boot. Widened the new dialogs and gave the notification its own source after reviewing screenshots.
 
 - 2026-12-29 (Indiana, #82): Drove Lan Mouse from ammonite-linkd (0.4.1-1) so a paired machine can be controlled; initiator controls, IPC while running, managed entries tagged in hooks and descriptions.
+
+- 2026-12-29 (Indiana, #82): Published ammonite-link 0.4.1-1 and transitional ammonite-ssh-config 0.4.1-1 (gh-pages cf8f21736, source e444ddd) with Lan Mouse input sharing; 55 cargo tests and 15 sandboxed Lan Mouse checks passed.
