@@ -445,7 +445,7 @@ impl Ui {
             return;
         };
         let Some(l) = h.link.clone() else { return };
-        let f = Form::new(&h.name, "Done");
+        let f = form(&h.name, "Done");
         f.cancel.set_visible(false);
         let fp: String = l.fingerprint.chars().take(24).collect();
         let info = text_label(&format!("{}\nFingerprint {fp}", h.endpoint()));
