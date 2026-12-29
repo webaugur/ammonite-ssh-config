@@ -80,7 +80,7 @@ fn node(name: &str, f: Fake, window: u32) -> Node {
             avahi: None,
             confirmer: Some(f.clone()),
             window,
-            default_on: true,
+            default_on: DEFAULT_ON,
             relay: None,
             lan_mouse_cert: None,
             host_key: t.path().join("hk"),
@@ -258,15 +258,12 @@ fn pin_fallback_headless() {
 #[test]
 fn switches_and_scope() {
     let a = node("A", Fake::default(), 30);
+    let s = a.m.status();
+    assert!(s.sharing && s.receive && s.listening);
     a.m.call("receive", &json!({"on": false})).unwrap();
     assert!(!a.m.status().listening);
     a.m.call("sharing", &json!({"on": false})).unwrap();
     assert!(a.m.pair("127.0.0.1:9", vec!["clipboard".into()]).is_err());
-    assert!(
-        is_live("quiet boot=casper")
-            && is_live("rd.live.image")
-            && !is_live("root=ZFS=rpool/ROOT quiet")
-    );
     assert!(
         !on_lan("127.0.0.1".parse().unwrap(), false) && !on_lan("8.8.8.8".parse().unwrap(), false)
     );

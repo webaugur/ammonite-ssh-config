@@ -1,5 +1,6 @@
 //! Local SSH key storage. Later milestones (remote sync and ZeroTier) can build
 //! on `Store` without changing how key files are written.
+pub mod account;
 pub mod authorized;
 pub mod discovery;
 pub mod hosts;

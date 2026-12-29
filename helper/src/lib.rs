@@ -199,15 +199,6 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
-/// account=NAME from headless.conf.
-pub fn headless_account(conf: &str) -> Option<String> {
-    conf.lines()
-        .filter_map(|l| l.trim().split_once('='))
-        .find(|(k, _)| k.trim() == "account")
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty() && v != "root")
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Session {
     pub uid: u32,
@@ -246,7 +237,7 @@ pub fn authorize(
     match headless {
         Some((name, uid)) if uid == caller && uid != 0 => Ok(Mode::Headless(name.into())),
         Some(_) => Err("This account does not receive pairing requests.".into()),
-        None => Err("No receiving account is set in /etc/ammonite-link/headless.conf.".into()),
+        None => Err("No account receives headless pairing requests.".into()),
     }
 }
 

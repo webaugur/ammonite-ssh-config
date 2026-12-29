@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod confirm;
 pub mod crypto;
 pub mod discovery;
+pub mod firstboot;
 pub mod fsutil;
 pub mod limits;
 pub mod manager;

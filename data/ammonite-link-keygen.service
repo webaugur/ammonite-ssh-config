@@ -1,0 +1,13 @@
+[Unit]
+Description=Generate the Ammonite Link identity on first boot
+ConditionPathExists=!/var/lib/ammonite-link/fingerprint
+After=local-fs.target sshd-keygen.service
+Before=ssh.service sshd.service ssh.socket systemd-user-sessions.service ammonite-link-provision.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StateDirectory=ammonite-link
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/ammonite-linkd --system-keygen

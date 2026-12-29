@@ -176,11 +176,6 @@ fn authorization() {
         Ok(Mode::Headless("a".into()))
     );
     assert!(authorize(1001, None, Some(("a", 1000)), || true).is_err());
-    assert_eq!(
-        headless_account("# x\naccount = lab\n").as_deref(),
-        Some("lab")
-    );
-    assert_eq!(headless_account("account=root"), None);
     assert_eq!(clean("a\x1b[2J\u{202e}b\n"), "a[2Jb\n");
 }
 

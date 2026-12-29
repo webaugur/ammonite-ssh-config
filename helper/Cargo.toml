@@ -6,6 +6,7 @@ description = "Ammonite Link power-button confirmation helper"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+ammonite-ssh-config = { path = "..", default-features = false }
 gio = "0.22"
 libc = "0.2"
 tempfile = "3"

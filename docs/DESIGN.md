@@ -32,6 +32,11 @@ need no move.
    power button on the receiving machine gates acceptance.
 5. #68 is closed in favor of #80.
 6. Hosts are searchable through doclog's GNOME search provider (section 15).
+7. Pairing prompts are on by default on the Live image too, so a freshly booted
+   Live system can be controlled from another computer. The power button still
+   gates acceptance.
+8. Headless machines come ready to pair. The identity is generated at first
+   boot beside the sshd host keys, and the primary account receives requests.
 
 ## 2. Grow the existing code
 
@@ -210,13 +215,41 @@ and control characters.
 ### Headless machines and missing buttons
 
 - No graphical session: the prompt goes to /dev/console, logged-in terminals
-  (wall) and the journal. There is no per-request arming. Because the press
-  alone does not say which account is meant, the administrator names one
-  receiving account once in /etc/ammonite-link/headless.conf, and the prompt
-  shows that account. With no account configured, headless requests are refused.
+  (wall) and the journal. There is no per-request arming and no setup. The
+  receiving account is the primary user: uid 1000, which is the first installed
+  user or the Live user, or else the lowest ordinary account.
+  /etc/ammonite-link/headless.conf can name another account or "none". The
+  prompt shows the account.
 - No usable power-button device (some VMs): B shows a one-time PIN on its
   console or screen and the user types it on A. The PIN is used in a PAKE
   (SPAKE2 or CPace), with one attempt per request.
+
+### First-boot identity
+
+ammonite-link-keygen.service is a oneshot ordered after sshd-keygen.service and
+before ssh.service, ssh.socket and user logins. When
+/var/lib/ammonite-link/fingerprint is missing it generates an identity in that
+root-only directory. ammonite-link-provision.service then moves it into the
+primary account's ~/.ssh/ammonite-link, writing as that user, and deletes the
+staged private key. An identity the account already has is kept. If no account
+exists yet, the handover happens on a later boot. On systems without a display
+manager the same service enables lingering once for that account, and
+ammonite-linkd-headless.service starts its daemon at boot.
+
+The identity is separate from the SSH host key rather than derived from it. The
+unprivileged daemon must hold its private key, and giving a user process access
+to root's SSH host key, or reusing one key across protocols, would weaken both.
+Identities are also per user. The two are bound at pairing, when each side sends
+its SSH host key inside the authenticated channel.
+
+Nothing is generated when the package is installed, so images contain no
+identity. To regenerate, or before cloning an already booted machine:
+
+    rm -rf /var/lib/ammonite-link            # as root
+    rm ~/.ssh/ammonite-link/identity         # as the primary user
+
+then reboot. Peers paired with the old identity must be unpaired and paired
+again.
 
 ### Security edge cases
 
@@ -362,7 +395,7 @@ clipboard to that peer and unmutes its audio.
 Control and clipboard traffic share one authenticated, encrypted stream between
 the two daemons. On the LAN it runs over TCP, using mutual TLS or Noise with
 keys established at pairing. The daemon listens for pairing requests while
-receiving them is enabled (the default on installed systems, off in the Live
+receiving them is enabled (the default on installed systems and the Live
 image). With receiving off and no paired host, it listens on nothing.
 
 Policy per host: auto uses direct LAN when the peer answers there and SSH
@@ -430,7 +463,8 @@ ammonite-desktop depends on it and enables the extension by default. The
 separate lan-mouse dependency added in #79 can stay or be dropped then.
 
 The Live image gets it through ammonite-desktop with no injected files. No keys
-are baked in, and discovery and pairing are opt-in there.
+are baked in. Discovery and pairing are on by default there through the package
+default, with no Live-specific change.
 
 No Ammonite package ships CopyQ. Tower5810 has a manual install (13.0.0), and
 IndianaDell's bin/fix-indianadell.sh and bin/fix-desktop-integration.sh recreate

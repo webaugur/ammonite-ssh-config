@@ -61,6 +61,16 @@ impl Secrets {
         Ok(k)
     }
 
+    /// Install an identity generated at first boot, unless one exists.
+    pub fn adopt(&self, key: &str) -> Result<Dh> {
+        let p = self.dir.join("identity");
+        if !p.exists() {
+            let k = Dh::from_bytes(crypto::unhex32(key.trim())?);
+            write_private(&p, Zeroizing::new(crypto::hex(&k.secret()[..])).as_bytes())?;
+        }
+        self.identity()
+    }
+
     fn pair_dir(&self, r: &str) -> Result<PathBuf> {
         if !valid_id(r) {
             return Err("Invalid secret reference.".into());

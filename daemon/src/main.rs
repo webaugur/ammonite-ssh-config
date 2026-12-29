@@ -1,7 +1,7 @@
 use ammonite_linkd::clipboard::{self, Added, History, Limits};
 use ammonite_linkd::confirm::{Confirmer, Helper};
 use ammonite_linkd::manager::{self, Event, Manager};
-use ammonite_linkd::{crypto, fsutil, notify, search, Result};
+use ammonite_linkd::{crypto, firstboot, fsutil, notify, search, Result};
 use ammonite_ssh_config::link::Pairing;
 use ammonite_ssh_config::store::Store;
 use gio::glib::{self, Variant};
@@ -187,6 +187,33 @@ fn run() -> Result<()> {
     let mut test_port: Option<u16> = None;
     let mut name: Option<String> = None;
     let mut window = 30u32;
+    match args.first().map(String::as_str) {
+        Some("--system-keygen") if args.len() == 1 => {
+            println!(
+                "{}",
+                firstboot::keygen(std::path::Path::new(firstboot::STATE))?
+            );
+            return Ok(());
+        }
+        Some("--system-provision") if args.len() == 1 => return firstboot::system_provision(),
+        Some("--adopt-identity") if args.len() == 1 => {
+            let mut k = zeroize::Zeroizing::new(String::new());
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut k)
+                .map_err(|e| e.to_string())?;
+            let s = ammonite_linkd::secrets::Secrets::open(Store::default_store()?.dir())?;
+            println!("{}", crypto::fingerprint(&s.adopt(&k)?.public()));
+            return Ok(());
+        }
+        Some("--is-headless-account") if args.len() == 1 => {
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            let dm =
+                std::fs::symlink_metadata("/etc/systemd/system/display-manager.service").is_ok();
+            let me = ammonite_ssh_config::account::system_primary().is_some_and(|a| a.uid == uid);
+            std::process::exit(if me && !dm { 0 } else { 1 });
+        }
+        _ => {}
+    }
     let mut it = args.iter().map(String::as_str);
     while let Some(a) = it.next() {
         match a {
@@ -284,8 +311,7 @@ fn run() -> Result<()> {
             avahi: bus_addr,
             confirmer,
             window: if testing { window } else { 30 },
-            default_on: !offline
-                && !manager::is_live(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default()),
+            default_on: manager::DEFAULT_ON && !offline,
             relay: Some(manager::relay_path()),
             lan_mouse_cert: Some(cfg_home.join("lan-mouse/lan-mouse.pem")),
             host_key: "/etc/ssh/ssh_host_ed25519_key.pub".into(),

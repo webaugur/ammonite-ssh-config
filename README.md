@@ -9,7 +9,7 @@ Ammonite Link is the host-sharing app growing out of ammonite-ssh-config. See [d
 
 - `helper/`: ammonite-link-powerkey, the D-Bus activated root helper that waits for a power-button press.
 - To pair, open Hosts and choose Pair. Compare the six-digit code and press the other computer's power button within 30 seconds.
-- `ammonite-link ctl` lists the command-line controls. Headless setup is described in `/etc/ammonite-link/headless.conf`.
+- `ammonite-link ctl` lists the command-line controls. Headless machines are ready after first boot; see `/etc/ammonite-link/headless.conf` and docs/DESIGN.md.
 - Pairing secrets live in `~/.ssh/ammonite-link/` (0600 files).
 
 ## SSH key management

@@ -48,6 +48,12 @@ install -m 644 data/ammonite-linkd-headless.service "$D/usr/lib/systemd/user/amm
 install -D -m 644 "data/$APP_ID.PowerKey.service" "$D/usr/share/dbus-1/system-services/$APP_ID.PowerKey.service"
 install -D -m 644 "data/$APP_ID.PowerKey.conf" "$D/usr/share/dbus-1/system.d/$APP_ID.PowerKey.conf"
 install -D -m 644 data/com.webaugur.ammonite-link.policy "$D/usr/share/polkit-1/actions/com.webaugur.ammonite-link.policy"
+install -d "$D/usr/lib/systemd/system/multi-user.target.wants" "$D/usr/lib/systemd/user/default.target.wants"
+for u in ammonite-link-keygen.service ammonite-link-provision.service; do
+  install -m 644 "data/$u" "$D/usr/lib/systemd/system/$u"
+  ln -s "../$u" "$D/usr/lib/systemd/system/multi-user.target.wants/$u"
+done
+ln -s ../ammonite-linkd-headless.service "$D/usr/lib/systemd/user/default.target.wants/ammonite-linkd-headless.service"
 install -D -m 644 data/headless.conf "$D/etc/ammonite-link/headless.conf"
 install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
 install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"

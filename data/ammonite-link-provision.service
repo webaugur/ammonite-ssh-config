@@ -1,0 +1,13 @@
+[Unit]
+Description=Give the Ammonite Link identity to the primary account
+RequiresMountsFor=/home
+After=ammonite-link-keygen.service systemd-logind.service dbus.service cloud-init.service cloud-init-network.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StateDirectory=ammonite-link
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/ammonite-linkd --system-provision

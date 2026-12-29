@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Two-peer pairing in sandbox-gui with mocked system services.
 Run: ~/.local/bin/sandbox-gui python3 tests/pair-test.py BINDIR [SHOTDIR]"""
-import json, os, pwd, struct, subprocess, sys, time
+import json, os, struct, subprocess, sys, time
 from gi.repository import Gio, GLib
 
 T = os.environ["SANDBOX_GUI_DIR"]
@@ -196,7 +196,6 @@ def main():
     sys2 = bus("sys2")
     mock(sys2, T + "/mock2", "headless")
     r2 = helper_root("hk2", button=False)
-    open(r2 + "/headless.conf", "w").write(f"account={pwd.getpwuid(os.getuid()).pw_name}\n")
     helper(r2, sys2)
     d, e = Node("Delta", sys2), Node("Echo", sys2)
     until(lambda: e.st()["peers"])
@@ -204,7 +203,7 @@ def main():
     pe = e.state("waiting")
     con = until(lambda: read(r2 + "/console"))
     pin = con.split("PIN: ")[1][:6] if con else ""
-    check(pe and pe["method"] == "pin" and len(pin) == 6, "headless PIN prompt on the console")
+    check(pe and pe["method"] == "pin" and len(pin) == 6, "headless PIN prompt on the console for the default account")
     check("Ammonite Link pairing" in read(T + "/hk2.log") and pin not in read(T + "/hk2.log"), "journal has the prompt without the PIN")
     e.call("pin", request=pe["request"], pin=pin)
     check(e.state("paired") and d.state("paired"), "PIN fallback paired")

@@ -1,8 +1,8 @@
 //! System bus service and its logind and polkit clients.
 use crate::devices::Evdev;
 use crate::{
-    authorize, clean, headless_account, hold, wait_for_press, Buttons, Inhibitor, Mode, Outcome,
-    Result, Session, Timing,
+    authorize, clean, hold, wait_for_press, Buttons, Inhibitor, Mode, Outcome, Result, Session,
+    Timing,
 };
 use gio::glib::{self, variant::Handle, variant::ObjectPath, Variant};
 use gio::prelude::*;
@@ -180,15 +180,6 @@ pub fn polkit(c: &gio::DBusConnection, sender: &str) -> bool {
     .is_some_and(|((ok, _, _),)| ok)
 }
 
-pub fn uid_of(user: &str) -> Option<u32> {
-    let c = std::ffi::CString::new(user).ok()?;
-    // SAFETY: called only from the main thread; the result is read immediately.
-    unsafe {
-        let p = libc::getpwnam(c.as_ptr());
-        (!p.is_null()).then(|| (*p).pw_uid)
-    }
-}
-
 pub struct Config {
     pub test_root: Option<PathBuf>,
     pub idle: Duration,
@@ -218,8 +209,11 @@ impl Config {
             Some(r) => r.join("headless.conf"),
             None => "/etc/ammonite-link/headless.conf".into(),
         };
-        let account = headless_account(&std::fs::read_to_string(conf).unwrap_or_default());
-        let headless = account.as_deref().and_then(|a| uid_of(a).map(|u| (a, u)));
+        let account = ammonite_ssh_config::account::primary(
+            &std::fs::read_to_string(conf).unwrap_or_default(),
+            &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+        );
+        let headless = account.as_ref().map(|a| (a.name.as_str(), a.uid));
         let active = Logind(c.clone()).active_session()?;
         authorize(uid, active.as_ref(), headless, || polkit(c, sender))
     }

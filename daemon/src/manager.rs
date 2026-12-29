@@ -101,23 +101,8 @@ struct Request {
     mime: String,
 }
 
-/// Same test as Ammonite's live initramfs hook.
-pub fn is_live(cmdline: &str) -> bool {
-    cmdline.split_whitespace().any(|a| {
-        matches!(
-            a,
-            "root=live"
-                | "rd.live.image"
-                | "rd.live.image=1"
-                | "rd.live.image=yes"
-                | "rd.live.image=true"
-                | "rd.live.image=on"
-                | "boot=casper"
-                | "boot=live"
-        ) || a.starts_with("root=live:")
-            || a.starts_with("root=liveiso:")
-    })
-}
+/// Sharing and pairing prompts are on by default everywhere, Live image included.
+pub const DEFAULT_ON: bool = true;
 
 pub fn on_lan(ip: IpAddr, loopback: bool) -> bool {
     let IpAddr::V4(ip) = ip else { return false };

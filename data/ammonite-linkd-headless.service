@@ -1,15 +1,14 @@
 [Unit]
 Description=Ammonite Link user daemon (headless)
 Conflicts=ammonite-linkd.service
+ConditionUser=!@system
 
 [Service]
 Type=dbus
 BusName=com.webaugur.AmmoniteLink.Daemon
+ExecCondition=/usr/bin/ammonite-linkd --is-headless-account
 ExecStart=/usr/bin/ammonite-linkd
 Restart=on-failure
 RestartSec=3
 UMask=0077
 NoNewPrivileges=yes
-
-[Install]
-WantedBy=default.target
