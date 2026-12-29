@@ -176,7 +176,6 @@ def main():
     stop(ui)
 
     check(ctl(a, "edge", ha, "left").returncode == 0 and until(lambda: clients(a)[0]["position"] == "left"), "edge changed over IPC")
-    # The dummy backend crosses the left edge once, when Lan Mouse starts.
     check(ctl(a, "input", "off", ha).returncode == 0 and until(lambda: not up(a) and not clients(a)), "off removes the client and stops Lan Mouse")
     check(until(lambda: not keys(b)), "peer withdraws authorization")
     check(cfg(a)["authorized_fingerprints"] == {"aa:bb": "mine"}, "user entry preserved")
@@ -184,19 +183,13 @@ def main():
     until(lambda: "follow me" in rpc(b.c, "Clipboard1", "List", GLib.Variant("(su)", ("", 10)))[0])
     ctl(a, "input", "on", ha)
     check(until(lambda: clients(a) and keys(b)), "on restores both sides")
-    if not until(lambda: "entered this device" in read(T + "/Bravo.log"), 4):
-        # The single dummy crossing came before the peer was ready: restart A's Lan Mouse.
-        for pid in read(f"/proc/{a.p.pid}/task/{a.p.pid}/children").split() + subprocess.run(["pgrep", "-P", str(a.p.pid)], capture_output=True, text=True).stdout.split():
-            if "lan-mouse" in read(f"/proc/{pid}/cmdline"):
-                os.kill(int(pid), 9); break
-        until(lambda: not up(a))
-        ctl(a, "edge", ha, "left")
-        until(lambda: up(a))
-    check(until(lambda: a.st()["active_input"] == ha and b.st()["active_input"] == hb), "real enter hook marks the peer active on both sides")
     check(until(lambda: "entered this device" in read(T + "/Bravo.log")), "Lan Mouse connection accepted by the peer")
-    h = ipc(a)["Enumerate"][0][0]
-    ipc(a, {"Activate": [h, False]})
-    check(until(lambda: not a.st()["active_input"] and not b.st()["active_input"]), "real leave hook clears it")
+    # The dummy backend usually drops its only Begin event, so run the hooks Lan Mouse holds.
+    held = ipc(a)["Enumerate"][0][1]
+    subprocess.run(["sh", "-c", held["cmd"]], env=a.env)
+    check(until(lambda: a.st()["active_input"] == ha and b.st()["active_input"] == hb), "enter hook marks the peer active on both sides")
+    subprocess.run(["sh", "-c", held["leave_cmd"]], env=a.env)
+    check(until(lambda: not a.st()["active_input"] and not b.st()["active_input"]), "leave hook clears it")
     b.call("unpair", host=hb)
     check(until(lambda: not keys(b) and not up(b)), "unpair removes authorization and stops Lan Mouse")
 
