@@ -30,6 +30,8 @@ pub enum Event {
     Clip(String, Vec<u8>),
     /// Host id now sharing input, or empty.
     Focus(String),
+    /// Title and body of a passing notification.
+    Notice(String, String),
 }
 
 pub struct Config {
@@ -1059,6 +1061,7 @@ impl Manager {
     fn set_feature(&self, id: &str, f: &str, v: &str) -> Result<()> {
         if f == "edge" {
             self.set_edge(id, v)?;
+            self.clear_refusal(&self.by_host(id)?.1.peer_id);
             self.kick_input();
             return Ok(());
         }
@@ -1090,7 +1093,7 @@ impl Manager {
                 }
                 "input" => {
                     if on && self.input.get().is_none() {
-                        return Err("Input sharing needs a desktop session and Lan Mouse.".into());
+                        return Err("Input sharing needs Lan Mouse.".into());
                     }
                     if on && !imp::granted(l) {
                         return Err("This was not approved when pairing. Pair again to add it.".into());
@@ -1109,6 +1112,7 @@ impl Manager {
             }
             Ok(())
         })?;
+        if f == "input" { self.clear_refusal(&l.peer_id); }
         self.kick_input();
         Ok(())
     }

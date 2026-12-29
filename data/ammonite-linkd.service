@@ -1,11 +1,12 @@
 [Unit]
 Description=Ammonite Link user daemon
-PartOf=graphical-session.target
-After=graphical-session.target
+# Runs with or without a desktop session.
+ConditionUser=!@system
 
 [Service]
 Type=dbus
 BusName=com.webaugur.AmmoniteLink.Daemon
+ExecCondition=/usr/bin/ammonite-linkd --should-start
 ExecStart=/usr/bin/ammonite-linkd
 Restart=on-failure
 RestartSec=3
@@ -13,4 +14,4 @@ UMask=0077
 NoNewPrivileges=yes
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=default.target

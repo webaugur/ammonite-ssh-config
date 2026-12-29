@@ -59,7 +59,7 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl set HOST input|clipboard|ssh on|off
   ammonite-link ctl input on|off HOST
   ammonite-link ctl edge HOST left|right|top|bottom
-  ammonite-link ctl hook enter|leave HOST
+  ammonite-link ctl hook enter|leave|refused HOST
   ammonite-link ctl ping HOST
   ammonite-link ctl unpair HOST";
 

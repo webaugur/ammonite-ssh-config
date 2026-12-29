@@ -249,7 +249,7 @@ impl Ui {
             } else if ok {
                 cap_label(c).to_string()
             } else if c == "input" {
-                format!("{} (needs a desktop session)", cap_label(c))
+                format!("{} (needs Lan Mouse)", cap_label(c))
             } else {
                 format!("{} (coming soon)", cap_label(c))
             };
@@ -488,7 +488,7 @@ impl Ui {
                 format!("Let {} control this computer", h.name)
             };
             let note = if !ready && c == "input" {
-                "Needs a desktop session and Lan Mouse"
+                "Needs Lan Mouse"
             } else if !ready {
                 "Coming soon"
             } else if !granted {
@@ -498,6 +498,12 @@ impl Ui {
             } else {
                 ""
             };
+            let trouble = if c == "input" && ready && granted && l.input_control {
+                self.link_ui.status.borrow().as_ref().map(|s| s.input_error.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let note = if trouble.is_empty() { note } else { trouble.as_str() };
             let (row, s) = switch_row(cap_label(c), note, on, ready && granted);
             wire(&s, c);
             f.body.append(&row);

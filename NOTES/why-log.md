@@ -39,3 +39,5 @@
 - 2026-12-29 (Indiana, #82): Drove Lan Mouse from ammonite-linkd (0.4.1-1) so a paired machine can be controlled; initiator controls, IPC while running, managed entries tagged in hooks and descriptions.
 
 - 2026-12-29 (Indiana, #82): Published ammonite-link 0.4.1-1 and transitional ammonite-ssh-config 0.4.1-1 (gh-pages cf8f21736, source e444ddd) with Lan Mouse input sharing; 55 cargo tests and 15 sandboxed Lan Mouse checks passed.
+
+- 2026-12-29 (Indiana, webaugur/ammonite#105): 0.4.2-1. The Tower to Thumper test failed because Thumper's portal emulation was unavailable. David wants headless assumed everywhere, so the daemon now runs from boot with lingering on every install (superseding "only without a display manager"), input is offered without a desktop, and the primary account may accept by power button while locked. Lan Mouse runs in its own unit with capture off on the controlled side. A refusing peer's edge is paused for a minute and reported. Requires lan-mouse >= 0.12.0-2.

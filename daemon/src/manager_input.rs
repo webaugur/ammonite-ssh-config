@@ -26,7 +26,18 @@ pub(super) struct State {
     clip: Option<(String, Arc<Vec<u8>>)>,
     /// Hash of the clipboard each peer is known to have.
     has: HashMap<String, [u8; 32]>,
+    /// Peers that refused input: when, and what to tell the user.
+    refused: HashMap<String, (Instant, String)>,
+    entered: Option<Instant>,
+    /// Recent very short visits.
+    bounces: Vec<Instant>,
+    shown: usize,
 }
+
+/// How long a refusing peer's edge stays off before it is tried again.
+const RETRY: Duration = Duration::from_secs(60);
+const BOUNCE: Duration = Duration::from_millis(400);
+const BOUNCES: usize = 6;
 
 pub(super) struct Input {
     state: Mutex<State>,
@@ -87,6 +98,10 @@ impl Manager {
         let (sharing, found) = { let i = self.lock(); (i.set.sharing, i.peers.clone()) };
         if !sharing { return w; }
         let peers = self.inp().map(|s| s.peers.clone()).unwrap_or_default();
+        let refused: Vec<String> = self.inp().map(|mut s| {
+            s.refused.retain(|_, (t, _)| t.elapsed() < RETRY);
+            s.refused.keys().cloned().collect()
+        }).unwrap_or_default();
         for (h, l) in self.paired() {
             if !l.sharing.input || !granted(&l) { continue; }
             w.run = true;
@@ -94,6 +109,8 @@ impl Manager {
             let Some(fp) = l.lan_mouse_fingerprint.clone().filter(|f| input::valid_fp(f)) else { continue };
             let id = h.stable_id();
             if l.input_control {
+                w.controls = true;
+                if refused.contains(&l.peer_id) { continue; }
                 let seen = found.iter().find(|p| p.id == l.peer_id);
                 let mut ips: Vec<IpAddr> = seen.map(|p| &p.address).into_iter().chain([&h.address]).chain(&h.addresses)
                     .filter_map(|a| a.parse().ok()).collect();
@@ -114,13 +131,16 @@ impl Manager {
         let w = self.wanted();
         let err = d.apply(&w).unwrap_or_else(|e| e);
         let edges = d.user_edges();
-        let live: Vec<String> = self.paired().into_iter()
-            .filter(|(_, l)| w.run && l.sharing.input).map(|(h, _)| h.stable_id()).collect();
+        let on: Vec<(Host, Link)> = self.paired().into_iter().filter(|(_, l)| w.run && l.sharing.input).collect();
+        let live: Vec<String> = on.iter().map(|(h, _)| h.stable_id()).collect();
+        let keep: Vec<String> = on.into_iter().map(|(_, l)| l.peer_id).collect();
         let Some(mut s) = self.inp() else { return };
         s.fp = d.fp.clone();
         s.port = d.port;
         s.user_edges = edges;
-        let mut ch = s.error != err;
+        s.refused.retain(|p, _| keep.contains(p));
+        let mut ch = s.error != err || s.shown != s.refused.len();
+        s.shown = s.refused.len();
         if ch && !err.is_empty() { eprintln!("{err}"); }
         s.error = err;
         if s.active.as_ref().is_some_and(|(id, _)| !live.contains(id)) {
@@ -157,6 +177,7 @@ impl Manager {
     fn learn(&self, peer: &str, mut i: Info) -> bool {
         i.fp = i.fp.filter(|f| input::valid_fp(f));
         let changed = self.inp().is_some_and(|mut s| s.peers.insert(peer.into(), i.clone()).as_ref() != Some(&i));
+        if changed { self.clear_refusal(peer); }
         if let (true, Some(fp)) = (i.on, &i.fp) {
             let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((h, l)) = self.by_peer(peer) {
@@ -209,10 +230,44 @@ impl Manager {
     }
 
     pub(super) fn hook(self: &Arc<Self>, kind: &str, id: &str) -> Result<()> {
-        let enter = match kind { "enter" => true, "leave" => false, _ => return Err("Use enter or leave.".into()) };
+        let enter = match kind { "enter" => true, "leave" | "refused" => false, _ => return Err("Use enter, leave or refused.".into()) };
         let (h, l) = self.by_host(id)?;
         let i = self.input.get().ok_or("Input sharing is not available here.")?;
         if !l.input_control || !l.sharing.input { return Err("Input sharing is off for this host.".into()); }
+        let Some(mut s) = self.inp() else { return Ok(()) };
+        if s.refused.contains_key(&l.peer_id) {
+            drop(s);
+            if kind == "leave" {
+                self.set_focus(id, true, false);
+                let _ = i.focus.lock().unwrap().send((l.peer_id, false));
+            }
+            return Ok(());
+        }
+        let now = Instant::now();
+        let mut why = (kind == "refused").then(|| format!("{} can't accept mouse and keyboard input right now.", h.name));
+        if enter {
+            s.entered = Some(now);
+        } else if s.entered.take().is_some_and(|t| now - t < BOUNCE) {
+            s.bounces.retain(|t| now - *t < Duration::from_secs(5));
+            s.bounces.push(now);
+            if s.bounces.len() >= BOUNCES && why.is_none() {
+                why = Some(format!("{} keeps dropping the mouse and keyboard connection.", h.name));
+            }
+        }
+        if let Some(why) = why {
+            let msg = format!("{why} The edge is paused and will be tried again in a minute. Check that Ammonite Link is up to date on {}.", h.name);
+            eprintln!("{msg}");
+            s.bounces.clear();
+            s.refused.insert(l.peer_id.clone(), (now, msg.clone()));
+            drop(s);
+            self.set_focus(id, true, false);
+            let _ = i.focus.lock().unwrap().send((l.peer_id, false));
+            self.changed();
+            self.kick_input();
+            (self.events)(Event::Notice("Can't share mouse and keyboard".into(), msg));
+            return Ok(());
+        }
+        drop(s);
         self.set_focus(id, true, enter);
         if enter { self.push_clip(&h, &l); }
         let _ = i.focus.lock().unwrap().send((l.peer_id, enter));
@@ -225,7 +280,12 @@ impl Manager {
             st.active_input = id.clone();
             st.input_direction = if *out { "outgoing" } else { "incoming" }.into();
         }
-        st.input_error = s.error.clone();
+        st.input_error = s.refused.values().next().map_or_else(|| s.error.clone(), |r| r.1.clone());
+    }
+
+    pub(super) fn clear_refusal(&self, peer: &str) {
+        let gone = self.inp().is_some_and(|mut s| { s.bounces.clear(); s.refused.remove(peer).is_some() });
+        if gone { self.changed(); }
     }
 
     fn taken_edges(&self, except: &str) -> Vec<Edge> {
@@ -259,6 +319,7 @@ impl Manager {
             s.peers.remove(peer);
             s.sent.remove(peer);
             s.has.remove(peer);
+            s.refused.remove(peer);
         }
         self.kick_input();
     }

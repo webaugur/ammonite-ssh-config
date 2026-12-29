@@ -1,0 +1,19 @@
+#!/bin/sh
+# Apply an upgrade on a running system. Never in a chroot or image build.
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ] && ! systemd-detect-virt -q --chroot; then
+    systemctl daemon-reload || true
+    systemctl reload dbus.service 2>/dev/null || true
+    systemctl stop ammonite-link-powerkey.service 2>/dev/null || true
+    systemctl start ammonite-link-keygen.service || true
+    systemctl restart ammonite-link-provision.service || true
+    for d in /run/user/[0-9]*; do
+        uid=${d##*/}
+        [ "$uid" -ge 1000 ] 2>/dev/null || continue
+        [ -S "$d/bus" ] || continue
+        systemctl --user -M "$uid@" daemon-reload || true
+        systemctl --user -M "$uid@" stop ammonite-linkd-headless.service ammonite-link-input.service 2>/dev/null || true
+        systemctl --user -M "$uid@" --no-block restart ammonite-linkd.service || true
+    done
+fi
+exit 0

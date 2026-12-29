@@ -29,6 +29,13 @@ pub fn show(c: &gio::DBusConnection, title: &str, body: &str, secs: u32) -> Opti
         .map(|x| x.0)
 }
 
+pub fn notice(c: &gio::DBusConnection, title: &str, body: &str) {
+    let hints: HashMap<String, Variant> = HashMap::new();
+    let actions: Vec<&str> = vec![];
+    let args = ("Ammonite Link", 0u32, "input-mouse-symbolic", title, body, actions, hints, 10000i32).to_variant();
+    let _ = bus::call(c, NAME, PATH, NAME, "Notify", Some(args), 3000);
+}
+
 pub fn close(c: &gio::DBusConnection, id: u32) {
     let _ = bus::call(
         c,

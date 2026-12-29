@@ -77,10 +77,10 @@ fn deliver(a: &Account, key: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&o.stdout).trim().into())
 }
 
-/// Without a display manager nobody logs in graphically, so keep the primary
-/// account's daemon running from boot. Done once, so an admin can undo it.
-pub fn wants_linger(dir: &Path, display_manager: bool) -> bool {
-    !display_manager && !dir.join("linger-set").exists()
+/// Every machine is assumed headless: keep the primary account's daemon
+/// running from boot. Done once, so an admin can undo it.
+pub fn wants_linger(dir: &Path) -> bool {
+    !dir.join("linger-set").exists()
 }
 
 pub fn system_provision() -> Result<()> {
@@ -88,9 +88,8 @@ pub fn system_provision() -> Result<()> {
     private_dir(dir)?;
     let acct = system_primary();
     provision(dir, acct.as_ref(), deliver)?;
-    let dm = fs::symlink_metadata("/etc/systemd/system/display-manager.service").is_ok();
     if let Some(a) = acct {
-        if wants_linger(dir, dm) {
+        if wants_linger(dir) {
             let ok = Command::new("/usr/bin/loginctl")
                 .args(["enable-linger", &a.name])
                 .status()
@@ -139,6 +138,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(keygen(&two).unwrap(), fp);
-        assert!(wants_linger(&one, false) && !wants_linger(&one, true));
+        assert!(wants_linger(&one));
+        fs::write(one.join("linger-set"), "user").unwrap();
+        assert!(!wants_linger(&one));
     }
 }

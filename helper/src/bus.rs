@@ -1,7 +1,7 @@
 //! System bus service and its logind and polkit clients.
 use crate::devices::Evdev;
 use crate::{
-    authorize, clean, hold, wait_for_press, Buttons, Inhibitor, Mode, Outcome, Result, Session,
+    clean, hold, wait_for_press, Buttons, Inhibitor, Mode, Outcome, Result, Session,
     Timing,
 };
 use gio::glib::{self, variant::Handle, variant::ObjectPath, Variant};
@@ -215,7 +215,8 @@ impl Config {
         );
         let headless = account.as_ref().map(|a| (a.name.as_str(), a.uid));
         let active = Logind(c.clone()).active_session()?;
-        authorize(uid, active.as_ref(), headless, || polkit(c, sender))
+        let button = self.devices().available();
+        crate::authorize_with(uid, active.as_ref(), headless, button, || polkit(c, sender))
     }
 
     fn console(&self, account: &str, text: &str) {

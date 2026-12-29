@@ -218,13 +218,15 @@ fn run() -> Result<()> {
             println!("{}", crypto::fingerprint(&s.adopt(&k)?.public()));
             return Ok(());
         }
-        Some("--is-headless-account") if args.len() == 1 => {
+        Some("--should-start" | "--is-headless-account") if args.len() == 1 => {
+            // The primary account always runs the daemon; others only at a desktop.
             // SAFETY: getuid has no preconditions.
             let uid = unsafe { libc::getuid() };
-            let dm =
-                std::fs::symlink_metadata("/etc/systemd/system/display-manager.service").is_ok();
             let me = ammonite_ssh_config::account::system_primary().is_some_and(|a| a.uid == uid);
-            std::process::exit(if me && !dm { 0 } else { 1 });
+            let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
+            std::process::exit(if me || desktop || input::desktop_active() { 0 } else { 1 });
         }
         _ => {}
     }
@@ -318,14 +320,11 @@ fn run() -> Result<()> {
         .map(beside)
         .find(|p| p.exists())
         .unwrap_or_else(|| "/usr/bin/ammonite-link".into());
-    let graphical = ["WAYLAND_DISPLAY", "DISPLAY"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
     // Tests only ever get dummy backends.
     let launch = match test_mouse {
         Some(p) if testing => Some(input::Launch::Dummy(p)),
         _ if testing || offline => None,
-        _ if graphical && std::path::Path::new("/usr/bin/lan-mouse").exists() => {
+        _ if std::path::Path::new("/usr/bin/lan-mouse").exists() => {
             Some(input::Launch::Systemd)
         }
         _ => None,
@@ -360,6 +359,7 @@ fn run() -> Result<()> {
         move |e| match e {
             Event::Changed => emit(&c2, LINK, "Changed"),
             Event::Focus(id) => signal(&c2, LINK, "InputFocus", &id),
+            Event::Notice(t, b) => notify::notice(&c2, &t, &b),
             Event::Prompt(p) => prompt(&c2, &s2, &p),
             Event::PromptDone(r) => {
                 signal(&c2, LINK, "PromptDone", &r);

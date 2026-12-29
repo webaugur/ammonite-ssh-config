@@ -170,6 +170,9 @@ fn authorization() {
     assert!(authorize(1001, Some(&s), Some(("b", 1001)), || true).is_err());
     s.locked = true;
     assert!(authorize(1000, Some(&s), None, || true).is_err());
+    assert_eq!(authorize_with(1000, Some(&s), Some(("a", 1000)), true, || false), Ok(Mode::Headless("a".into())));
+    assert!(authorize_with(1000, Some(&s), Some(("a", 1000)), false, || true).is_err());
+    assert!(authorize_with(1000, Some(&s), None, true, || true).is_err());
     assert!(authorize(1000, None, None, || true).is_err());
     assert_eq!(
         authorize(1000, None, Some(("a", 1000)), || false),

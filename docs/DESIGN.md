@@ -232,9 +232,9 @@ before ssh.service, ssh.socket and user logins. When
 root-only directory. ammonite-link-provision.service then moves it into the
 primary account's ~/.ssh/ammonite-link, writing as that user, and deletes the
 staged private key. An identity the account already has is kept. If no account
-exists yet, the handover happens on a later boot. On systems without a display
-manager the same service enables lingering once for that account, and
-ammonite-linkd-headless.service starts its daemon at boot.
+exists yet, the handover happens on a later boot. On every install the same
+service enables lingering once for that account, and ammonite-linkd.service
+starts its daemon at boot (see section 18).
 
 The identity is separate from the SSH host key rather than derived from it. The
 unprivileged daemon must hold its private key, and giving a user process access
@@ -242,8 +242,8 @@ to root's SSH host key, or reusing one key across protocols, would weaken both.
 Identities are also per user. The two are bound at pairing, when each side sends
 its SSH host key inside the authenticated channel.
 
-Nothing is generated when the package is installed, so images contain no
-identity. To regenerate, or before cloning an already booted machine:
+Nothing is generated when the package is installed in a chroot, so images
+contain no identity. Installing on a booted system starts these units. To regenerate, or before cloning an already booted machine:
 
     rm -rf /var/lib/ammonite-link            # as root
     rm ~/.ssh/ammonite-link/identity         # as the primary user
@@ -258,7 +258,9 @@ again.
 - Remote management (IPMI, AMT, hypervisor ACPI power events, uinput) can fake
   a press. Reject virtual devices under /devices/virtual. Firmware-level
   injection cannot be told apart.
-- A locked screen: do not accept pairing while the session is locked.
+- A locked screen: the primary account may accept with the physical power
+  button while its own session is locked. PIN pairing and other accounts are
+  refused.
 - Several logged-in users: only the active seat session may receive requests.
 - An attacker can occupy the single pending slot. That denies service but
   grants nothing.
@@ -584,7 +586,7 @@ Ammonite Link works without doclog.
   Changed, Prompt and PromptDone. There is no accept operation.
 - Helper: Probe, WaitForPress, HoldPinPrompt and Cancel. The helper writes the
   headless prompt to /dev/console, wall and the journal. A PIN goes only to
-  /dev/console. Headless daemons run as ammonite-linkd-headless.service.
+  /dev/console. The same ammonite-linkd.service runs with or without a desktop.
 - Secrets: 0600 files in ~/.ssh/ammonite-link (0700). libsecret is not a
   dependency and headless machines have no unlocked keyring.
 - The restricted key runs /usr/bin/ammonite-linkd --ssh-relay PEER, which
@@ -602,13 +604,36 @@ Ammonite Link works without doclog.
 - After pairing, and whenever it changes, both sides exchange their Lan Mouse
   fingerprint, port and toggle over the authenticated channel ("input").
   Entries exist only while both toggles are on.
-- ammonite-linkd starts lan-mouse.service while input is in use and stops it
-  afterwards, unless the user had started it. It edits over IPC while Lan Mouse
-  runs and edits config.toml while it is stopped. Input is offered only in a
-  graphical session.
+- ammonite-linkd starts ammonite-link-input.service while input is in use and
+  stops it afterwards, unless the user had started Lan Mouse. It edits over IPC
+  while Lan Mouse runs and edits config.toml while it is stopped.
 - Managed entries are tagged by their hook command or an "ammonite-link:"
   description, because Lan Mouse drops unknown fields when it saves.
 - Hooks run "ammonite-link ctl hook enter|leave HOST". Lan Mouse has hooks only
   on the controller, so focus is forwarded to the peer ("focus"). Status shows
   active_input and the InputFocus signal fires. The clipboard follows on entry
   and return.
+
+## 18. Headless by default (#105)
+
+David, 2026-12-29: assume headless, enable Link by default, accept any request
+verified by the power button, and inject input through the kernel.
+
+- ammonite-linkd.service is wanted by default.target and no longer tied to
+  graphical-session.target. The primary account lingers on every install.
+  Other accounts start it when their desktop starts.
+- A power-button press accepts the request with no further confirmation.
+  Sharing only by default, SSH shell opt-in and rate limits are unchanged.
+- Input is offered whenever Lan Mouse is installed. lan-mouse 0.12.0-2 injects
+  through /dev/uinput using a broker (lan-mouse-uinput.socket) that runs as its
+  own system account and serves only the primary account. No user gets raw
+  access to /dev/uinput.
+- ammonite-link-input.service runs Lan Mouse in "receive" mode, with capture
+  and its portal prompt off, unless this computer controls another from a
+  desktop. The daemon restarts it when that changes. The uinput pointer is
+  absolute and returns control when pushed back through its entry edge.
+- If a peer refuses input, Lan Mouse deactivates the client and runs the
+  "refused" hook. Six visits shorter than 0.4 s within 5 s count the same. The
+  daemon removes the client for a minute, shows the reason in input_error and
+  sends a notification. Toggling input, changing the edge or new input details
+  from the peer retry at once.

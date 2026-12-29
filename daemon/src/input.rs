@@ -14,7 +14,15 @@ use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 4242;
 const TAG: &str = "ammonite-link:";
-const UNIT: &str = "lan-mouse.service";
+const UNIT: &str = "ammonite-link-input.service";
+/// Used by ammonite-link 0.4.1.
+const OLD_UNIT: &str = "lan-mouse.service";
+
+/// Whether this user has a desktop session right now.
+pub fn desktop_active() -> bool {
+    Command::new("systemctl").args(["--user", "is-active", "--quiet", "graphical-session.target"])
+        .stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
 
 pub enum Launch {
     /// The packaged user unit.
@@ -48,6 +56,8 @@ pub struct Want {
     pub keys: Vec<(String, String, String)>,
     pub clients: Vec<Client>,
     pub run: bool,
+    /// This computer controls another, even if that client is paused.
+    pub controls: bool,
 }
 
 pub fn valid_fp(f: &str) -> bool {
@@ -199,22 +209,35 @@ impl Driver {
         self.load().map(|t| user_edges(&t)).unwrap_or_default()
     }
 
-    fn systemctl(verb: &str) -> Result<()> {
-        let o = Command::new("systemctl").args(["--user", verb, UNIT]).stdin(Stdio::null()).output().map_err(io)?;
+    fn env_file(&self) -> PathBuf {
+        self.s.socket.with_file_name("ammonite-link-input.env")
+    }
+
+    /// Capture is needed only to control another computer from a desktop.
+    fn mode(&self, want: &Want) -> &'static str {
+        if (want.controls || !want.clients.is_empty() || !self.user_edges().is_empty()) && desktop_active() { "control" } else { "receive" }
+    }
+
+    fn systemctl(verb: &str, unit: &str) -> Result<()> {
+        let o = Command::new("systemctl").args(["--user", verb, unit]).stdin(Stdio::null()).output().map_err(io)?;
         if o.status.success() { Ok(()) } else { Err(format!("Cannot {verb} Lan Mouse: {}", String::from_utf8_lossy(&o.stderr).trim())) }
     }
 
-    fn start(&mut self) -> Result<()> {
+    fn start(&mut self, want: &Want) -> Result<()> {
         match self.s.launch {
             Launch::FileOnly => return Ok(()),
             Launch::Systemd => {
-                Self::systemctl("start")?;
-                std::fs::write(self.marker(), "").map_err(io)?;
+                let m = self.mode(want);
+                std::fs::write(self.env_file(), format!("LAN_MOUSE_MANAGED={m}\n")).map_err(io)?;
+                Self::systemctl("start", UNIT)?;
+                std::fs::write(self.marker(), m).map_err(io)?;
             }
             Launch::Dummy(port) => {
                 use std::os::unix::process::CommandExt;
-                let mut c = Command::new("/usr/bin/lan-mouse");
-                c.args(["--capture-backend", "dummy", "--emulation-backend", "dummy", "--port", &port.to_string(), "daemon"])
+                let bin = std::env::var("AMMONITE_TEST_LAN_MOUSE").unwrap_or_else(|_| "/usr/bin/lan-mouse".into());
+                let emu = std::env::var("AMMONITE_TEST_EMULATION").unwrap_or_else(|_| "dummy".into());
+                let mut c = Command::new(bin);
+                c.args(["--capture-backend", "dummy", "--emulation-backend", &emu, "--port", &port.to_string(), "daemon"])
                     .env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").stdin(Stdio::null());
                 // SAFETY: prctl is async-signal-safe.
                 unsafe { c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
@@ -243,8 +266,10 @@ impl Driver {
             let _ = c.kill();
             let _ = c.wait();
         } else if self.owned() {
-            if let Err(e) = Self::systemctl("stop") { eprintln!("{e}"); }
+            let old = std::fs::read_to_string(self.marker()).is_ok_and(|m| m.is_empty());
+            if let Err(e) = Self::systemctl("stop", if old { OLD_UNIT } else { UNIT }) { eprintln!("{e}"); }
             let _ = std::fs::remove_file(self.marker());
+            let _ = std::fs::remove_file(self.env_file());
         }
     }
 
@@ -255,11 +280,15 @@ impl Driver {
         }
         if !want.run && self.owned() {
             self.stop();
+        } else if matches!(self.s.launch, Launch::Systemd) && self.owned() {
+            // Restart when a desktop appears or goes away, or the role changes.
+            let was = std::fs::read_to_string(self.marker()).unwrap_or_default();
+            if was != self.mode(want) { self.stop(); }
         }
         let mut warn = String::new();
         if !self.running() {
             warn = self.apply_file(want)?;
-            if want.run { self.start()?; }
+            if want.run { self.start(want)?; }
         }
         if self.running() {
             let (w, revoked) = self.apply_ipc(want)?;
@@ -268,7 +297,7 @@ impl Driver {
             if revoked && self.owned() {
                 self.stop();
                 self.apply_file(want)?;
-                self.start()?;
+                self.start(want)?;
             }
         } else {
             let t = self.load()?;
@@ -416,6 +445,7 @@ mod tests {
             keys: vec![("abc".into(), "ab:".repeat(31) + "ab", "Lab".into())],
             clients: vec![Client { id: "abc".into(), hostname: Some("lab.local".into()), ips: vec!["10.0.0.2".parse().unwrap()], port: PORT, edge: Edge::Right }],
             run: true,
+            controls: true,
         }
     }
 

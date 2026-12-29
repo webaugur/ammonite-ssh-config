@@ -220,13 +220,28 @@ pub fn authorize(
     headless: Option<(&str, u32)>,
     polkit: impl FnOnce() -> bool,
 ) -> Result<Mode> {
+    authorize_with(caller, active, headless, false, polkit)
+}
+
+/// With a physical power button the primary account may also accept while its
+/// own session is locked: the press itself proves presence.
+pub fn authorize_with(
+    caller: u32,
+    active: Option<&Session>,
+    headless: Option<(&str, u32)>,
+    button: bool,
+    polkit: impl FnOnce() -> bool,
+) -> Result<Mode> {
     if let Some(s) = active {
         if s.class == "user" && matches!(s.kind.as_str(), "wayland" | "x11" | "mir") {
             if s.uid != caller {
                 return Err("Another user is using this computer.".into());
             }
             if s.locked {
-                return Err("The screen is locked.".into());
+                return match headless {
+                    Some((name, uid)) if button && uid == caller && uid != 0 => Ok(Mode::Headless(name.into())),
+                    _ => Err("The screen is locked.".into()),
+                };
             }
             if !polkit() {
                 return Err("Not authorized.".into());

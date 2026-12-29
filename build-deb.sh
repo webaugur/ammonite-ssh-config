@@ -36,24 +36,26 @@ install -m 755 "$DAEMON" "$D/usr/bin/ammonite-linkd"
 install -m 644 "data/$APP_ID.desktop" "$D/usr/share/applications/$APP_ID.desktop"
 install -m 644 "data/com.webaugur.AmmoniteSshConfig.svg" "$D/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 install -D -m 644 data/ammonite-linkd.service "$D/usr/lib/systemd/user/ammonite-linkd.service"
-install -d "$D/usr/lib/systemd/user/graphical-session.target.wants"
-ln -s ../ammonite-linkd.service "$D/usr/lib/systemd/user/graphical-session.target.wants/ammonite-linkd.service"
+for t in default.target graphical-session.target; do
+  install -d "$D/usr/lib/systemd/user/$t.wants"
+  ln -s ../ammonite-linkd.service "$D/usr/lib/systemd/user/$t.wants/ammonite-linkd.service"
+done
+install -m 755 data/postinst "$D/DEBIAN/postinst"
 install -D -m 644 "data/$APP_ID.Daemon.service" "$D/usr/share/dbus-1/services/$APP_ID.Daemon.service"
 install -d "$D/usr/share/gnome-shell/extensions"
 cp -r "extension/$UUID" "$D/usr/share/gnome-shell/extensions/$UUID"
 glib-compile-schemas --strict "$D/usr/share/gnome-shell/extensions/$UUID/schemas"
 install -D -m 755 "$ROOT/target/release/ammonite-link-powerkey" "$D/usr/libexec/ammonite-link-powerkey"
 install -D -m 644 data/ammonite-link-powerkey.service "$D/usr/lib/systemd/system/ammonite-link-powerkey.service"
-install -m 644 data/ammonite-linkd-headless.service "$D/usr/lib/systemd/user/ammonite-linkd-headless.service"
+install -m 644 data/ammonite-link-input.service "$D/usr/lib/systemd/user/ammonite-link-input.service"
 install -D -m 644 "data/$APP_ID.PowerKey.service" "$D/usr/share/dbus-1/system-services/$APP_ID.PowerKey.service"
 install -D -m 644 "data/$APP_ID.PowerKey.conf" "$D/usr/share/dbus-1/system.d/$APP_ID.PowerKey.conf"
 install -D -m 644 data/com.webaugur.ammonite-link.policy "$D/usr/share/polkit-1/actions/com.webaugur.ammonite-link.policy"
-install -d "$D/usr/lib/systemd/system/multi-user.target.wants" "$D/usr/lib/systemd/user/default.target.wants"
+install -d "$D/usr/lib/systemd/system/multi-user.target.wants"
 for u in ammonite-link-keygen.service ammonite-link-provision.service; do
   install -m 644 "data/$u" "$D/usr/lib/systemd/system/$u"
   ln -s "../$u" "$D/usr/lib/systemd/system/multi-user.target.wants/$u"
 done
-ln -s ../ammonite-linkd-headless.service "$D/usr/lib/systemd/user/default.target.wants/ammonite-linkd-headless.service"
 install -D -m 644 data/headless.conf "$D/etc/ammonite-link/headless.conf"
 install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
 install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"
@@ -64,6 +66,8 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Assume headless: run from boot on every install and accept input without a desktop.
+  * Pause an edge whose peer refuses input and say so.
   * Rename ammonite-ssh-config to ammonite-link.
   * Add the unified host store, ammonite-linkd and local clipboard history.
   * Add Avahi discovery, power-button pairing, clipboard sync and sharing controls.
@@ -99,7 +103,7 @@ Version: $DEBVER
 Architecture: $ARCH
 Maintainer: David L Norris <dave@webaugur.com>
 Installed-Size: $SIZE
-Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse, avahi-daemon, pipewire-bin, polkitd, dbus
+Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse (>= 0.12.0-2), avahi-daemon, pipewire-bin, polkitd, dbus
 Recommends: freerdp3-sdl, gnome-remote-desktop, ammonite-doclog
 Provides: $OLD (= $DEBVER)
 Breaks: $OLD (<< $DEBVER)

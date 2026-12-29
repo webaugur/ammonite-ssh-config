@@ -101,6 +101,7 @@ fn node_with(name: &str, f: Fake, window: u32, mouse: bool) -> Node {
             let s = match e {
                 Event::Changed | Event::Focus(_) => return,
                 Event::Prompt(_) => "prompt".into(),
+                Event::Notice(..) => "notice".into(),
                 Event::PromptDone(_) => "done".into(),
                 Event::Clip(_, d) => format!("clip {}", String::from_utf8_lossy(&d)),
             };
@@ -316,6 +317,21 @@ fn input_follows_pairing() {
     until(&|| !cfg(&b).contains("ammonite-link:") && !cfg(&a).contains("clients"));
     b.m.set_feature(&hb, "input", "on").unwrap();
     until(&|| cfg(&a).contains("clients"));
+    a.m.call("hook", &json!({"kind": "refused", "host": ha})).unwrap();
+    assert!(a.m.status().input_error.contains("can't accept"));
+    assert!(a.ev.lock().unwrap().contains(&"notice".to_string()));
+    until(&|| !cfg(&a).contains("clients"));
+    a.m.call("hook", &json!({"kind": "enter", "host": ha})).unwrap();
+    assert!(a.m.status().active_input.is_empty());
+    a.m.set_feature(&ha, "input", "on").unwrap();
+    assert!(a.m.status().input_error.is_empty());
+    until(&|| cfg(&a).contains("clients"));
+    for _ in 0..6 {
+        a.m.call("hook", &json!({"kind": "enter", "host": ha})).unwrap();
+        a.m.call("hook", &json!({"kind": "leave", "host": ha})).unwrap();
+    }
+    assert!(!a.m.status().input_error.is_empty());
+    until(&|| !cfg(&a).contains("clients"));
     a.m.unpair(&ha).unwrap();
     until(&|| !cfg(&a).contains("clients"));
 }

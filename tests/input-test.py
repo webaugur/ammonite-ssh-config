@@ -56,7 +56,7 @@ def rpc(c, iface, m, args):
     return r.unpack() if r else None
 
 class Node:
-    def __init__(s, name, sysbus, addr=None, env=None):
+    def __init__(s, name, sysbus, addr=None, env=None, extra=None):
         s.name, s.sysbus = name, sysbus
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 0)); s.udp = str(u.getsockname()[1]); u.close()
         if env is None:
@@ -65,6 +65,7 @@ class Node:
             os.makedirs(h + "/run", mode=0o700)
             addr = bus(name)
             env["DBUS_SESSION_BUS_ADDRESS"] = addr
+        env.update(extra or {})
         s.env, s.c = env, connect(addr)
         s.start()
     def start(s):
@@ -156,8 +157,17 @@ def main():
     d = os.environ["XDG_CONFIG_HOME"] + "/lan-mouse"
     os.makedirs(d, exist_ok=True)
     open(d + "/config.toml", "w").write('[authorized_fingerprints]\n"aa:bb" = "mine"\n')
-    a = Node("Alpha", sysbus, os.environ["DBUS_SESSION_BUS_ADDRESS"], dict(os.environ))
-    b = Node("Bravo", sysbus)
+    lm = os.environ.get("AMMONITE_TEST_LAN_MOUSE")
+    sink = T + "/sink"
+    xa, xb = {}, {}
+    if lm:
+        # The uinput path, recorded by a test broker instead of /dev/uinput.
+        spawn([lm, "uinput-broker", "--test-listen", T + "/u.sock", "--test-sink", sink], "broker.log")
+        until(lambda: os.path.exists(T + "/u.sock"))
+        xa = dict(LAN_MOUSE_DUMMY_REENTER="1")
+        xb = dict(AMMONITE_TEST_EMULATION="uinput", LAN_MOUSE_UINPUT_SOCKET=T + "/u.sock")
+    a = Node("Alpha", sysbus, os.environ["DBUS_SESSION_BUS_ADDRESS"], dict(os.environ), xa)
+    b = Node("Bravo", sysbus, extra=xb)
     until(lambda: a.st()["peers"])
     check("input" in a.st()["available"] and not up(a), "input offered, Lan Mouse idle")
     a.call("pair", target=b.st()["id"], caps=["input", "clipboard"])
@@ -184,12 +194,34 @@ def main():
     ctl(a, "input", "on", ha)
     check(until(lambda: clients(a) and keys(b)), "on restores both sides")
     check(until(lambda: "entered this device" in read(T + "/Bravo.log")), "Lan Mouse connection accepted by the peer")
+    if lm:
+        check(until(lambda: "using emulation backend: uinput" in read(T + "/Bravo.log")), "peer uses the uinput backend")
+        check(until(lambda: read(sink).count("1 3 0 ") > 1), "motion reaches the uinput broker")
+        check(until(lambda: "left through its entry edge" in read(T + "/Bravo.log")), "pointer returns through the entry edge without capture")
+        check(until(lambda: "left remote client device region" in read(T + "/Alpha.log")), "controller releases capture")
     # The dummy backend usually drops its only Begin event, so run the hooks Lan Mouse holds.
     held = ipc(a)["Enumerate"][0][1]
+    if lm:
+        ctl(a, "input", "off", ha); until(lambda: not up(a))
+        stop(a.p); a.env.pop("LAN_MOUSE_DUMMY_REENTER"); a.start()
+        ctl(a, "input", "on", ha); until(lambda: up(a) and clients(a) and keys(b))
+        time.sleep(3)
     subprocess.run(["sh", "-c", held["cmd"]], env=a.env)
     check(until(lambda: a.st()["active_input"] == ha and b.st()["active_input"] == hb), "enter hook marks the peer active on both sides")
     subprocess.run(["sh", "-c", held["leave_cmd"]], env=a.env)
     check(until(lambda: not a.st()["active_input"] and not b.st()["active_input"]), "leave hook clears it")
+    if lm:
+        ctl(a, "input", "off", ha); until(lambda: not up(a))
+        stop(b.p); b.env["LAN_MOUSE_UINPUT_SOCKET"] = T + "/missing"; b.start()
+        stop(a.p); a.env["LAN_MOUSE_DUMMY_REENTER"] = "1"; a.start()
+        ctl(a, "input", "on", ha)
+        check(until(lambda: "can't accept" in a.st()["input_error"], 25), "refusal is reported")
+        check("can't accept" in ctl(a, "status").stdout, "ctl status shows the refusal")
+        check(until(lambda: not ipc(a)["Enumerate"]), "refusing client is removed")
+        time.sleep(2)
+        n = read(T + "/Alpha.log").count("entering client")
+        time.sleep(3)
+        check(n == read(T + "/Alpha.log").count("entering client"), "no bounce loop")
     b.call("unpair", host=hb)
     check(until(lambda: not keys(b) and not up(b)), "unpair removes authorization and stops Lan Mouse")
 

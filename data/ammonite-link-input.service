@@ -1,0 +1,10 @@
+[Unit]
+Description=Lan Mouse input sharing for Ammonite Link
+# Independent of any desktop session; ammonite-linkd starts and stops it.
+
+[Service]
+Environment=LAN_MOUSE_MANAGED=receive
+EnvironmentFile=-%t/ammonite-link-input.env
+ExecStart=/usr/bin/lan-mouse daemon
+Restart=on-failure
+RestartSec=3
