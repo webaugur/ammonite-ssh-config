@@ -44,7 +44,7 @@ impl Manager {
     }
 
     pub(super) fn available(&self) -> Vec<String> {
-        AVAILABLE.iter().filter(|c| **c != "input" || self.input.is_some()).map(|s| s.to_string()).collect()
+        AVAILABLE.iter().filter(|c| **c != "input" || self.input.get().is_some()).map(|s| s.to_string()).collect()
     }
 
     pub(super) fn start_input(self: &Arc<Self>, setup: input::Setup) {
