@@ -132,7 +132,7 @@ mod tests {
         assert!(l.admit("1", "x", 599).is_err());
         let mut t = 0;
         for _ in 0..20 {
-            t += 100000;
+            t += 87000;
             l.record("1", "x", Outcome::Declined, t);
         }
         assert_eq!(l.peers["a:1"].0, t + 86400);
