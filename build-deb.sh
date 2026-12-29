@@ -42,6 +42,7 @@ install -D -m 644 "data/$APP_ID.Daemon.service" "$D/usr/share/dbus-1/services/$A
 install -d "$D/usr/share/gnome-shell/extensions"
 cp -r "extension/$UUID" "$D/usr/share/gnome-shell/extensions/$UUID"
 glib-compile-schemas --strict "$D/usr/share/gnome-shell/extensions/$UUID/schemas"
+install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
 install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"
 install -D -m 644 data/ammonite-ssh.service "$D/etc/avahi/services/ammonite-ssh.service"
 echo /etc/avahi/services/ammonite-ssh.service > "$D/DEBIAN/conffiles"
@@ -85,7 +86,7 @@ Architecture: $ARCH
 Maintainer: David L Norris <dave@webaugur.com>
 Installed-Size: $SIZE
 Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse, avahi-daemon, pipewire-bin
-Recommends: freerdp3-sdl, gnome-remote-desktop
+Recommends: freerdp3-sdl, gnome-remote-desktop, ammonite-doclog
 Provides: $OLD (= $DEBVER)
 Breaks: $OLD (<< $DEBVER)
 Replaces: $OLD (<< $DEBVER)

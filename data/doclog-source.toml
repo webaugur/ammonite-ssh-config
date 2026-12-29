@@ -1,0 +1,7 @@
+name = "ammonite-link"
+data = "$XDG_DATA_HOME/ammonite-link/search-hosts.json"
+format = "ammonite-link-search"
+max_version = 1
+types = ["host"]
+activate = ["ammonite-link", "/usr/bin/ammonite-link"]
+placement = "before-files"

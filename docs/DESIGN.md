@@ -524,8 +524,17 @@ Consumer (doclog, to be implemented there):
   if argv[0] is "ammonite-link" (or /usr/bin/ammonite-link).
 - SearchProvider2 has no per-result secondary actions. If doclog later offers
   them, an optional "actions" list can be added without a version bump.
-- If doclog defines a generic drop-in directory for sources, ammonite-linkd
-  changes only the path.
 
-Packaging: ammonite-link adds Recommends on the doclog package once that
-package's name is final. Ammonite Link works without doclog.
+Packaging: ammonite-link recommends ammonite-doclog (#92) and installs the
+source manifest from doclog's design (#97) at
+/usr/share/doclog/sources.d/ammonite-link.toml:
+
+    name = "ammonite-link"
+    data = "$XDG_DATA_HOME/ammonite-link/search-hosts.json"
+    format = "ammonite-link-search"
+    max_version = 1
+    types = ["host"]
+    activate = ["ammonite-link", "/usr/bin/ammonite-link"]
+    placement = "before-files"
+
+Ammonite Link works without doclog.
