@@ -1,7 +1,8 @@
-# Ammonite Hosts: design
+# Ammonite Link: design
 
 Status: 2026-12-29. Epic [webaugur/ammonite#80](https://github.com/webaugur/ammonite/issues/80).
-Design only. Nothing in this document has been built yet.
+Updated with David's decisions of 2026-12-29 14:54. Implementation of step 1
+(#81) has started; the other steps are design only.
 
 ## 1. Goal and name
 
@@ -9,10 +10,28 @@ One app manages every machine the user works with. It replaces both the separate
 SSH key manager (ammonite-ssh-config) and the planned console-sharing suite, and
 it replaces CopyQ as the clipboard manager without using X11.
 
-Proposed name: **Ammonite Hosts**. Package and command: ammonite-hosts.
-Daemon: ammonite-hostsd. App id: com.webaugur.AmmoniteHosts.
-The name describes what the app is about, a list of hosts, and still fits hosts
-that only have SSH access.
+Name, chosen by David: **Ammonite Link**. Package and command: ammonite-link.
+Daemon: ammonite-linkd. App id: com.webaugur.AmmoniteLink.
+D-Bus: com.webaugur.AmmoniteLink.Daemon at /com/webaugur/AmmoniteLink/Daemon,
+with interfaces com.webaugur.AmmoniteLink.Daemon1 and
+com.webaugur.AmmoniteLink.Clipboard1. The helper uses
+com.webaugur.AmmoniteLink.PowerKey on the system bus.
+Avahi service: _ammonite-link._tcp.
+
+The host store keeps its path, ~/.ssh/ammonite-hosts.json, so existing hosts
+need no move.
+
+### Decisions (2026-12-29)
+
+1. The app is named Ammonite Link.
+2. The empty repository webaugur/ammonite-link is kept for later. Development
+   continues in webaugur/ammonite-ssh-config.
+3. Pairing grants sharing only. SSH shell access is a separate per-host opt-in;
+   the default is a restricted key with a forced command.
+4. Any machine on the LAN can trigger a pairing prompt, with no arming step. The
+   power button on the receiving machine gates acceptance.
+5. #68 is closed in favor of #80.
+6. Hosts are searchable through doclog's GNOME search provider (section 15).
 
 ## 2. Grow the existing code
 
@@ -28,7 +47,7 @@ epic #68 asks for. The UI code is the only part tied to GTK.
 Layout:
 
     /            existing library (keys, hosts, discovery, wake) and UI
-    /daemon      ammonite-hostsd, a workspace member with no GTK dependency,
+    /daemon      ammonite-linkd, a workspace member with no GTK dependency,
                  reusing the existing library
     /extension   GNOME Shell 50 extension
     /helper      privileged power-button helper
@@ -37,16 +56,18 @@ Layout:
 
 | Process | Runs as | Responsibility |
 |---|---|---|
-| ammonite-hosts | user | The single UI and CLI. Talks to the daemon. |
-| ammonite-hostsd | user service | Discovery, pairing, clipboard history and sync, audio, tunnels, Lan Mouse control, RDP setup. |
-| ammonite-hosts-powerkey | root, D-Bus activated | One-shot wait for a physical power-button press. |
-| ammonite-hosts@webaugur.com | inside GNOME Shell | Clipboard access, history menu, notifications, remote workspaces. |
+| ammonite-link | user | The single UI and CLI. Talks to the daemon. |
+| ammonite-linkd | user service | Discovery, pairing, clipboard history and sync, audio, tunnels, Lan Mouse control, RDP setup. |
+| ammonite-link-powerkey | root, D-Bus activated | One-shot wait for a physical power-button press. |
+| ammonite-link@webaugur.com | inside GNOME Shell | Clipboard access, history menu, notifications, remote workspaces. |
 | lan-mouse | user | Upstream input sharing, a separate package, configured and driven by the daemon. |
 
 The daemon is split into modules (hosts, clipboard, discovery, pairing, input,
-audio, screen, transport, sync) behind one local socket,
-$XDG_RUNTIME_DIR/ammonite-hosts/daemon.sock (directory 0700). The protocol is
-newline-delimited JSON, which GJS handles without extra libraries.
+audio, screen, transport, sync, search) behind one D-Bus API on the session bus.
+D-Bus replaced the earlier local-socket plan: GJS and GTK use it natively, it
+guarantees a single instance, and it carries binary clipboard data without
+encoding. Structured results are JSON strings. The daemon runs as the systemd
+user unit ammonite-linkd.service.
 
 ## 4. One entry per host
 
@@ -55,7 +76,8 @@ Each host has:
 
 - Identity: stable host id, display name, addresses (LAN, SSH, later ZeroTier), MAC.
 - SSH: user, port, pinned host key (stored in known_hosts under a stable
-  HostKeyAlias), the identity file used, and whether full shell access is allowed.
+  HostKeyAlias), the identity file used, and whether full shell access is allowed
+  (off by default).
 - Sharing toggles: input, clipboard, audio (off, receive, send), screen,
   remote workspace.
 - Transport: auto, direct, or ssh.
@@ -69,9 +91,15 @@ generated ssh config are outputs derived from this entry, not separate stores.
 
 Plain SSH hosts, such as servers, remain valid entries with no sharing section.
 
+On disk the file stays a JSON array. New optional fields on each entry are id,
+aliases, addresses and link. link holds peer_id, sharing (input, clipboard,
+audio, screen, remote_workspace), transport, ssh_shell_access,
+lan_mouse_fingerprint, rdp_fingerprint and secret_ref. Unknown fields are
+preserved. Hosts without a stored id get one derived from their endpoint.
+
 ## 5. Discovery
 
-The daemon registers _ammonite-hosts._tcp through Avahi's D-Bus API
+The daemon registers _ammonite-link._tcp through Avahi's D-Bus API
 (EntryGroup) instead of a static /etc/avahi/services file. The announcement
 exists only while sharing is on. The announcement
 describes one logged-in user's session: its capabilities change with toggles
@@ -106,6 +134,36 @@ withdraws the announcement. The same daemon browses _ssh._tcp for the host list.
 
 The press proves someone is at B. Comparing the code is what proves it is A.
 The notification therefore leads with the code.
+
+### Who can ask, and what is granted
+
+Any machine on the local network can trigger a prompt on B. There is no arming
+step. The daemon accepts pairing requests only from addresses on a directly
+connected subnet of a physical or bridged LAN interface, not from VPN or routed
+networks.
+
+Acceptance grants sharing only, limited to the capabilities shown in the prompt.
+The per-peer SSH key installed by default has "restrict" and a forced command
+that reaches only the daemon's channels. SSH shell access cannot be requested in
+a pairing prompt. It is a separate per-host opt-in made afterwards on the
+machine that would grant it.
+
+### Rate limiting and anti-spam
+
+Because anyone on the LAN can ask and the prompt breaks through Do Not Disturb:
+
+- One prompt at a time. Other requests are refused as busy and not queued.
+- Per-peer cooldown, tracked by both source address and claimed identity:
+  1 minute after a timeout or cancel, 10 minutes after a decline, doubling on
+  repeats up to 24 hours.
+- Global limit, since an attacker can change address and identity: at most 3
+  prompts in 10 minutes and 10 per hour. After 3 declines or timeouts in a row
+  from any sources, all prompts pause for 15 minutes.
+- Requests over a limit are dropped silently and counted in the journal.
+- Handshakes before a prompt are limited per source and overall, with a 5 second
+  timeout and bounded message sizes.
+- The notification offers "Block this device". The UI lists blocked devices and
+  has a switch to stop receiving pairing requests.
 
 ### Capturing the press
 
@@ -152,10 +210,10 @@ and control characters.
 ### Headless machines and missing buttons
 
 - No graphical session: the prompt goes to /dev/console, logged-in terminals
-  (wall) and the journal. Accepting for a specific user on a headless machine
-  needs that user to have armed pairing beforehand, for example with
-  "ammonite-hosts pair --listen" over SSH, because the press alone does not say
-  which account is meant.
+  (wall) and the journal. There is no per-request arming. Because the press
+  alone does not say which account is meant, the administrator names one
+  receiving account once in /etc/ammonite-link/headless.conf, and the prompt
+  shows that account. With no account configured, headless requests are refused.
 - No usable power-button device (some VMs): B shows a one-time PIN on its
   console or screen and the user types it on A. The PIN is used in a PAKE
   (SPAKE2 or CPace), with one attempt per request.
@@ -163,8 +221,7 @@ and control characters.
 ### Security edge cases
 
 - Someone presses the button to suspend just as an unsolicited request arrives.
-  Ignore presses in the first 2 seconds, accept only one request at a time, and
-  back off after declines and timeouts. An optional setting requires arming B.
+  Ignore presses in the first 2 seconds and apply the limits above.
 - Remote management (IPMI, AMT, hypervisor ACPI power events, uinput) can fake
   a press. Reject virtual devices under /devices/virtual. Firmware-level
   injection cannot be told apart.
@@ -203,9 +260,10 @@ in the one shell extension. It works locally with no paired host.
 - Skipped: content offering x-kde-passwordManagerHint or similar hints, content
   copied while a known password manager has focus, and anything while paused.
   Apps that mark nothing cannot be detected.
-- History: 200 entries and 100 MiB by default, pinned entries exempt. Stored
+- History: 200 entries, 100 MiB and 30 days by default, pinned entries exempt.
+  Clear removes unpinned entries. Stored
   unencrypted with 0600 files in a 0700 directory under
-  $XDG_DATA_HOME/ammonite-hosts/clipboard.
+  $XDG_DATA_HOME/ammonite-link/clipboard.
 - Top-panel menu with search, pin, delete, clear and pause. Proposed shortcut
   Super+Shift+V (Super+V belongs to GNOME's message tray).
 - Sync uses the per-host clipboard toggle and the shared authenticated channel
@@ -303,8 +361,9 @@ clipboard to that peer and unmutes its audio.
 
 Control and clipboard traffic share one authenticated, encrypted stream between
 the two daemons. On the LAN it runs over TCP, using mutual TLS or Noise with
-keys established at pairing. With no paired host and pairing closed, the daemon
-listens on nothing.
+keys established at pairing. The daemon listens for pairing requests while
+receiving them is enabled (the default on installed systems, off in the Live
+image). With receiving off and no paired host, it listens on nothing.
 
 Policy per host: auto uses direct LAN when the peer answers there and SSH
 otherwise. The user can force either. One ControlMaster connection per host
@@ -328,7 +387,7 @@ port on a shared machine is not enough to get in.
 Access: pairing installs a dedicated per-peer key with "restrict" and only the
 access it needs. OpenSSH's permitopen covers TCP but not Unix sockets, so the
 safer shape is a forced command that multiplexes Ammonite channels to the
-daemon. Granting a normal shell is a separate toggle, off by default.
+daemon. Granting a normal shell is a separate per-host toggle, off by default.
 
 ## 13. Migration from ammonite-ssh-config
 
@@ -340,18 +399,19 @@ installed together.
 
 Packaging, in one release:
 
-    Package: ammonite-hosts
+    Package: ammonite-link
     Provides: ammonite-ssh-config (= VERSION)
     Breaks: ammonite-ssh-config (<< VERSION)
     Replaces: ammonite-ssh-config (<< VERSION)
 
-plus a transitional ammonite-ssh-config package depending on ammonite-hosts,
+plus a transitional ammonite-ssh-config package depending on ammonite-link,
 which is what makes apt upgrade pull in the new name. ammonite-desktop then
-depends on ammonite-hosts. A compatibility symlink /usr/bin/ammonite-ssh-config
-and the --page option are kept for one cycle. The repository is renamed at that
-point; GitHub redirects the old URL.
+depends on ammonite-link. A compatibility symlink /usr/bin/ammonite-ssh-config
+and the --page option are kept for one cycle. The code stays in
+webaugur/ammonite-ssh-config for now. The empty webaugur/ammonite-link
+repository is reserved for a later move.
 
-Epic #68's open milestones move under #80:
+Epic #68 is closed and its open milestones moved under #80:
 
 - #89, sync of keys and host configuration, including changed host keys after a
   reinstall. Pairing secrets and restricted per-peer keys are excluded, and
@@ -363,7 +423,7 @@ Epic #68's open milestones move under #80:
 
 ## 14. Packaging and rollout
 
-There is one package, ammonite-hosts, containing the UI, CLI, daemon, helper
+There is one package, ammonite-link, containing the UI, CLI, daemon, helper
 and extension. It depends on lan-mouse, openssh-client, avahi-daemon and
 pipewire-bin, and recommends freerdp3-sdl and gnome-remote-desktop.
 ammonite-desktop depends on it and enables the extension by default. The
@@ -374,7 +434,10 @@ are baked in, and discovery and pairing are opt-in there.
 
 No Ammonite package ships CopyQ. Tower5810 has a manual install (13.0.0), and
 IndianaDell's bin/fix-indianadell.sh and bin/fix-desktop-integration.sh recreate
-its autostart entry.
+its autostart entry; bin/copyq.service also exists. Once the clipboard ships,
+those scripts stop creating the autostart entry and disable it, copyq.service is
+retired, and CopyQ is removed by hand. Its history is kept until David says
+otherwise.
 
 Order of work:
 
@@ -386,3 +449,83 @@ Order of work:
 6. SSH transport (#86). The stream abstraction it needs is part of step 1.
 7. Rename, migration, desktop and Live image (#87)
 8. Key and config sync (#89), then ZeroTier (#90)
+
+Host search (#91) runs alongside: the export is part of step 1 and doclog's
+side follows when doclog is packaged.
+
+## 15. Host search through doclog
+
+### Current doclog provider (read-only survey, 2026-12-29)
+
+- Provider: org.local.DoclogSearchProvider, object /org/local/DoclogSearchProvider,
+  interface org.gnome.Shell.SearchProvider2, D-Bus activated, exits after 10 idle
+  minutes. The .ini is in ~/.local/share/flatpak/exports/share/gnome-shell/search-providers
+  because GNOME Shell scans only XDG_DATA_DIRS.
+- Index: ~/.cache/doclog-search/fts.db, an SQLite FTS5 sidecar (tables hot, dirs,
+  files) built read-only from ~/Documents/.doclog/doclog.db.
+- Reindex: doclog-search-reindex.path watches doclog.db and its WAL and starts
+  doclog-search-reindex.service.
+- No plugin or extra-source mechanism. Every result is a path under ~/Documents
+  and activation runs xdg-open. The source directory is not a git repository.
+- SearchProvider2 itself has no secondary actions per result.
+
+### Interface: host search export, version 1
+
+doclog will ship as an Ammonite package replacing Ubuntu's search daemons.
+Ammonite Link therefore has no search provider of its own. ammonite-linkd writes
+one file and doclog's provider reads it. Neither side links against the other,
+and doclog never reads ~/.ssh.
+
+Path: $XDG_DATA_HOME/ammonite-link/search-hosts.json
+(default ~/.local/share/ammonite-link/search-hosts.json). File 0600, directory 0700.
+
+    {
+      "format": "ammonite-link-search",
+      "version": 1,
+      "source": "ammonite-link",
+      "records": [
+        {
+          "id": "3f2a...",
+          "type": "host",
+          "name": "Thumper",
+          "description": "user@10.0.0.30:22 · Paired",
+          "hostname": "thumper.local",
+          "addresses": ["10.0.0.30"],
+          "aliases": ["thumper"],
+          "keywords": ["Thumper", "thumper.local", "10.0.0.30", "thumper"],
+          "paired": true,
+          "icon": "network-server-symbolic",
+          "activate": ["ammonite-link", "--host", "3f2a..."]
+        }
+      ]
+    }
+
+Producer (ammonite-linkd):
+
+- One record per saved or paired host and per concrete Host in ~/.ssh/config.
+  Hosts that were only discovered are not exported.
+- The file is replaced atomically (temporary file in the same directory, then
+  rename) at daemon start and within about a second of a change in ~/.ssh.
+  Unchanged content is not rewritten. The file stays after the daemon exits.
+- hostname is the first non-IP address, or "" if there is none. keywords holds
+  every searchable string, deduplicated. No keys, fingerprints or secrets.
+- id is stable and matches [a-z0-9-]+.
+
+Consumer (doclog, to be implemented there):
+
+- Read the file directly and reload when its inode, mtime or size changes. A few
+  dozen records need no FTS table and no reindex run.
+- Ignore the file if format differs or version is greater than 1. Ignore unknown
+  fields and unknown record types. A missing or invalid file means no hosts.
+- Match case-insensitively: every search term must occur in some keyword. Keep
+  dots in IP addresses so "10.0.0.3" works.
+- Show host matches ahead of document matches, using name, description and icon.
+- On activation run the activate argv directly, without a shell. Accept it only
+  if argv[0] is "ammonite-link" (or /usr/bin/ammonite-link).
+- SearchProvider2 has no per-result secondary actions. If doclog later offers
+  them, an optional "actions" list can be added without a version bump.
+- If doclog defines a generic drop-in directory for sources, ammonite-linkd
+  changes only the path.
+
+Packaging: ammonite-link adds Recommends on the doclog package once that
+package's name is final. Ammonite Link works without doclog.
