@@ -1,0 +1,42 @@
+//! Fallback pairing notification when the shell extension is not running.
+use crate::bus;
+use gio::glib::Variant;
+use gio::prelude::*;
+use std::collections::HashMap;
+
+pub const NAME: &str = "org.freedesktop.Notifications";
+pub const PATH: &str = "/org/freedesktop/Notifications";
+
+pub fn show(c: &gio::DBusConnection, title: &str, body: &str, secs: u32) -> Option<u32> {
+    let mut hints: HashMap<String, Variant> = HashMap::new();
+    hints.insert("urgency".into(), 2u8.to_variant());
+    hints.insert("resident".into(), true.to_variant());
+    let actions = vec!["decline", "Decline", "block", "Block This Device"];
+    let args = (
+        "Ammonite Link",
+        0u32,
+        "network-workgroup-symbolic",
+        title,
+        body,
+        actions,
+        hints,
+        (secs * 1000) as i32,
+    )
+        .to_variant();
+    bus::call(c, NAME, PATH, NAME, "Notify", Some(args), 3000)
+        .ok()?
+        .get::<(u32,)>()
+        .map(|x| x.0)
+}
+
+pub fn close(c: &gio::DBusConnection, id: u32) {
+    let _ = bus::call(
+        c,
+        NAME,
+        PATH,
+        NAME,
+        "CloseNotification",
+        Some((id,).to_variant()),
+        3000,
+    );
+}

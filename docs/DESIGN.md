@@ -1,8 +1,8 @@
 # Ammonite Link: design
 
 Status: 2026-12-29. Epic [webaugur/ammonite#80](https://github.com/webaugur/ammonite/issues/80).
-Updated with David's decisions of 2026-12-29 14:54. Implementation of step 1
-(#81) has started; the other steps are design only.
+Updated with David's decisions of 2026-12-29 14:54. Step 1 (#81) and most of
+step 2 (#82) are implemented; see section 16. The other steps are design only.
 
 ## 1. Goal and name
 
@@ -538,3 +538,24 @@ source manifest from doclog's design (#97) at
     placement = "before-files"
 
 Ammonite Link works without doclog.
+
+## 16. Implementation notes for #82
+
+- Identity: a per-user X25519 key. The id is the first 128 bits of its
+  fingerprint. The handshake mixes ephemeral and static Diffie-Hellman results
+  and derives keys with HKDF-SHA256 over the transcript. Traffic uses
+  AES-256-GCM. The PIN fallback uses SPAKE2.
+- Default TCP port 47820 (IPv4). Another port is chosen if it is taken.
+- Local API: com.webaugur.AmmoniteLink.Link1.Call(op, json) with signals
+  Changed, Prompt and PromptDone. There is no accept operation.
+- Helper: Probe, WaitForPress, HoldPinPrompt and Cancel. The helper writes the
+  headless prompt to /dev/console, wall and the journal. A PIN goes only to
+  /dev/console. Headless daemons run as ammonite-linkd-headless.service.
+- Secrets: 0600 files in ~/.ssh/ammonite-link (0700). libsecret is not a
+  dependency and headless machines have no unlocked keyring.
+- The restricted key runs /usr/bin/ammonite-linkd --ssh-relay PEER, which
+  reaches only that peer's authenticated channel. The SSH client side is #86.
+- The authenticated channel carries one request per connection (ping, clip).
+- Only clipboard sharing is implemented. Input, audio, screen, workspace and
+  transport selection are shown disabled. RDP material is carried by the
+  protocol but not produced yet.

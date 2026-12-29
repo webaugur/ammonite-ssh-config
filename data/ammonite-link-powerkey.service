@@ -1,0 +1,33 @@
+[Unit]
+Description=Ammonite Link power-button confirmation helper
+
+[Service]
+Type=dbus
+BusName=com.webaugur.AmmoniteLink.PowerKey
+ExecStart=/usr/libexec/ammonite-link-powerkey
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_TTY_CONFIG
+DevicePolicy=closed
+DeviceAllow=char-input r
+DeviceAllow=/dev/console w
+DeviceAllow=char-tty w
+DeviceAllow=char-pts w
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

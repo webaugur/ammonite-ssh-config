@@ -56,11 +56,116 @@ pub struct Link {
     pub lan_mouse_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rdp_fingerprint: Option<String>,
+    /// SHA-256 fingerprint of the peer's long-term identity key.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    /// Capabilities approved in the pairing prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted: Vec<String>,
+    /// The peer's public key that this machine authorizes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_ssh_key: Option<String>,
+    /// known_hosts alias holding the SSH host key received during pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_alias: Option<String>,
+    /// TCP port of the peer's daemon.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub link_port: u16,
     /// Name of an entry in the separate secrets store, never the secret itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+pub const DEFAULT_PORT: u16 = 47820;
+pub const CAPS: [&str; 5] = ["input", "clipboard", "audio", "screen", "workspace"];
+/// Capabilities that work in this version.
+pub const AVAILABLE: [&str; 1] = ["clipboard"];
+
+pub fn cap_label(c: &str) -> &'static str {
+    match c {
+        "input" => "Mouse and keyboard",
+        "clipboard" => "Clipboard",
+        "audio" => "Audio",
+        "screen" => "Screen",
+        "workspace" => "Remote workspace",
+        _ => "Unknown",
+    }
+}
+
+/// A host announced on the LAN. Nothing in it is trusted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub address: String,
+    pub port: u16,
+    pub version: u32,
+    pub caps: Vec<String>,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blocked {
+    pub id: String,
+    pub address: String,
+    pub name: String,
+}
+
+/// State of the current or most recent pairing attempt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pairing {
+    pub request: String,
+    pub outgoing: bool,
+    /// connecting, waiting, paired, declined, timeout, cancelled, failed
+    pub state: String,
+    /// "button" or "pin"
+    pub method: String,
+    pub code: String,
+    /// Only set on the receiving side in PIN mode.
+    pub pin: String,
+    pub peer_name: String,
+    pub peer_host: String,
+    pub caps: Vec<String>,
+    pub seconds: u32,
+    pub message: String,
+    pub host_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+impl Pairing {
+    pub fn active(&self) -> bool {
+        self.state == "connecting" || self.state == "waiting"
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub id: String,
+    pub name: String,
+    pub fingerprint: String,
+    pub sharing: bool,
+    pub receive: bool,
+    pub listening: bool,
+    pub port: u16,
+    pub announced: bool,
+    pub available: Vec<String>,
+    pub peers: Vec<Peer>,
+    pub blocked: Vec<Blocked>,
+    pub pairing: Option<Pairing>,
+    pub dropped: u64,
+    pub error: String,
 }
 
 impl Link {

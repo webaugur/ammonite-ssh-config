@@ -10,6 +10,8 @@ use zeroize::Zeroizing;
 
 #[path = "ui_hosts.rs"]
 mod ui_hosts;
+#[path = "ui_link.rs"]
+mod ui_link;
 
 pub const APP_ID: &str = "com.webaugur.AmmoniteLink";
 
@@ -27,6 +29,7 @@ pub struct Ui {
     keys: Page,
     authorized: Page,
     hosts_ui: ui_hosts::HostsUi,
+    link_ui: ui_link::LinkUi,
     key_data: RefCell<Vec<KeyInfo>>,
     auth_data: RefCell<Vec<AuthorizedEntry>>,
     busy: Cell<bool>,
@@ -909,6 +912,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
     );
 
     let (hosts_ui, hc) = ui_hosts::HostsUi::new();
+    let link_ui = ui_link::LinkUi::new(&hosts_ui.page);
     if let Some(h) = host.and_then(|id| store.find_host(id).ok().flatten()) {
         window.set_title(Some(&format!("Ammonite Link — {}", h.name)));
         hosts_ui.selected.borrow_mut().push(h);
@@ -917,6 +921,12 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
     let stack = adw::ViewStack::new();
     stack.set_enable_transitions(false);
     // Additional pages for remote sync and ZeroTier can be registered here.
+    stack.add_titled_with_icon(
+        &hosts_ui.page.root,
+        Some("hosts"),
+        "Hosts",
+        "network-server-symbolic",
+    );
     stack.add_titled_with_icon(
         &keys.root,
         Some("keys"),
@@ -928,12 +938,6 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
         Some("authorized"),
         "Authorized Keys",
         "channel-secure-symbolic",
-    );
-    stack.add_titled_with_icon(
-        &hosts_ui.page.root,
-        Some("hosts"),
-        "Hosts",
-        "network-server-symbolic",
     );
     if let Some(p) = initial_page {
         if p == "keys" || p == "authorized" || p == "hosts" {
@@ -974,6 +978,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
         keys,
         authorized,
         hosts_ui,
+        link_ui,
         key_data: RefCell::new(Vec::new()),
         auth_data: RefCell::new(Vec::new()),
         busy: Cell::new(false),
@@ -996,6 +1001,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
         refresh.connect_clicked(move |_| {
             u.refresh();
             u.refresh_hosts();
+            u.sync_link();
             if u.stack.visible_child_name().as_deref() == Some("hosts") {
                 u.discover_hosts(false);
             }
@@ -1033,6 +1039,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
         });
     }
     ui.refresh_hosts();
+    ui.start_link();
     if ui.stack.visible_child_name().as_deref() == Some("hosts") {
         ui.discover_hosts(false);
     }
@@ -1099,4 +1106,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
 
     ui.refresh();
     window.present();
+    if let Some(id) = host {
+        ui.manage_dialog(id);
+    }
 }

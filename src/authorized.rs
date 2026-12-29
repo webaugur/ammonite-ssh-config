@@ -80,6 +80,48 @@ impl Store {
         self.write_authorized(&before, &after)
     }
 
+    /// Replace or remove the one authorized_keys line that pairing created for
+    /// a peer. Lines that pairing did not create are never touched.
+    pub fn set_link_key(&self, peer: &str, public: &str, line: Option<&str>) -> Result<()> {
+        if !crate::link::valid_id(peer) {
+            return Err("Invalid peer id.".into());
+        }
+        let key = public_key::parse_single(public, false)?;
+        let tag = format!("ammonite-link:{peer}");
+        let _lock = self.lock()?;
+        let before = self.read_authorized_raw()?;
+        let mut after = Vec::with_capacity(before.len() + 200);
+        for raw in before.split_inclusive(|b| *b == b'\n') {
+            let parsed = std::str::from_utf8(raw).ok().and_then(|s| public_key::parse_line(s, true));
+            match parsed {
+                Some(k) if k.same_key(&key) => {
+                    if k.comment != tag {
+                        if line.is_some() {
+                            return Err("This key is already authorized.".into());
+                        }
+                        after.extend_from_slice(raw);
+                    }
+                }
+                _ => after.extend_from_slice(raw),
+            }
+        }
+        if let Some(l) = line {
+            let k = public_key::parse_single(l, true)?;
+            if !k.same_key(&key) || k.comment != tag {
+                return Err("Mismatched pairing key.".into());
+            }
+            if !after.is_empty() && !after.ends_with(b"\n") {
+                after.push(b'\n');
+            }
+            after.extend_from_slice(l.trim().as_bytes());
+            after.push(b'\n');
+        }
+        if after == before {
+            return Ok(());
+        }
+        self.write_authorized(&before, &after)
+    }
+
     pub(crate) fn swap_authorized_locked(&self, old: &PublicKey, new: &PublicKey) -> Result<bool> {
         let before = self.read_authorized_raw()?;
         let mut after = Vec::with_capacity(before.len());

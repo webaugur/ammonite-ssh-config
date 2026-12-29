@@ -1,6 +1,7 @@
 use adw::prelude::*;
 use ammonite_ssh_config::store::{askpass_main, Store};
 
+mod linkctl;
 mod ui;
 
 fn main() -> gtk::glib::ExitCode {
@@ -11,6 +12,9 @@ fn main() -> gtk::glib::ExitCode {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("ctl") {
+        std::process::exit(linkctl::main(&args[1..]));
+    }
     let mut dir: Option<String> = None;
     let mut page: Option<String> = None;
     let mut host: Option<String> = None;
@@ -31,7 +35,7 @@ fn main() -> gtk::glib::ExitCode {
                 page = Some("hosts".into());
             }
             "-h" | "--help" => {
-                println!("Usage: ammonite-link [--ssh-dir DIRECTORY] [--page keys|authorized|hosts] [--host ID]\n\nManage hosts and SSH keys. The default directory is ~/.ssh.");
+                println!("Usage: ammonite-link [--ssh-dir DIRECTORY] [--page keys|authorized|hosts] [--host ID]\n\nManage hosts and SSH keys. The default directory is ~/.ssh.\n\n{}", linkctl::USAGE);
                 return gtk::glib::ExitCode::SUCCESS;
             }
             "--version" => {

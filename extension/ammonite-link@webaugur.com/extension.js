@@ -7,12 +7,15 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const NAME = 'com.webaugur.AmmoniteLink.Daemon';
 const PATH = '/com/webaugur/AmmoniteLink/Daemon';
 const IFACE = 'com.webaugur.AmmoniteLink.Clipboard1';
+const LINK = 'com.webaugur.AmmoniteLink.Link1';
+const PRIMARY_MARK = 'application/x-ammonite-link-primary';
 const ROLE = 'ammonite-link';
 const MAX_TEXT = 1024 * 1024;
 const MAX_IMAGE = 10 * 1024 * 1024;
@@ -50,9 +53,54 @@ export default class AmmoniteLinkExtension extends Extension {
             Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP,
             () => this._indicator.menu.toggle());
         this._refresh();
+        this._prompt = null;
+        this._subs = [
+            Gio.DBus.session.signal_subscribe(NAME, LINK, 'Prompt', PATH, null, Gio.DBusSignalFlags.NONE,
+                (_c, _s, _p, _i, _n, v) => this._showPrompt(JSON.parse(v.deepUnpack()[0]))),
+            Gio.DBus.session.signal_subscribe(NAME, LINK, 'PromptDone', PATH, null, Gio.DBusSignalFlags.NONE,
+                (_c, _s, _p, _i, _n, v) => this._dropPrompt(v.deepUnpack()[0])),
+            Gio.DBus.session.signal_subscribe(NAME, IFACE, 'Received', PATH, null, Gio.DBusSignalFlags.NONE,
+                (_c, _s, _p, _i, _n, v) => this._use({id: v.deepUnpack()[0]})),
+        ];
+        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, NAME, Gio.BusNameWatcherFlags.NONE,
+            () => this._call('AttachNotifier', new GLib.Variant('(b)', [true]), null, LINK),
+            () => this._dropPrompt());
+    }
+
+    _showPrompt(p) {
+        this._dropPrompt();
+        const source = MessageTray.getSystemSource();
+        const n = new MessageTray.Notification({
+            source, title: p.title, body: p.body, useBodyMarkup: false,
+            urgency: MessageTray.Urgency.CRITICAL, isTransient: true,
+        });
+        const act = op => this._call('Call', new GLib.Variant('(ss)', [op, JSON.stringify({request: p.request})]), null, LINK);
+        n.addAction('Decline', () => act('decline'));
+        n.addAction('Block This Device', () => act('block'));
+        n.connect('destroy', () => {
+            if (this._prompt?.n === n)
+                this._prompt = null;
+        });
+        this._prompt = {id: p.request, n};
+        source.addNotification(n);
+        this._later('prompt', (p.seconds + 10) * 1000, () => this._dropPrompt(p.request));
+    }
+
+    _dropPrompt(id) {
+        if (this._prompt && (!id || this._prompt.id === id)) {
+            const n = this._prompt.n;
+            this._prompt = null;
+            n.destroy();
+        }
     }
 
     disable() {
+        this._dropPrompt();
+        Gio.bus_unwatch_name(this._watch);
+        for (const id of this._subs)
+            Gio.DBus.session.signal_unsubscribe(id);
+        Gio.DBus.session.call(NAME, PATH, LINK, 'AttachNotifier', new GLib.Variant('(b)', [false]), null,
+            Gio.DBusCallFlags.NO_AUTO_START, 2000, null, null);
         Main.wm.removeKeybinding('toggle-clipboard');
         this._cancel.cancel();
         this._selection.disconnect(this._ownerId);
@@ -74,9 +122,9 @@ export default class AmmoniteLinkExtension extends Extension {
         });
     }
 
-    _call(method, params, done) {
+    _call(method, params, done, iface = IFACE) {
         const cancel = this._cancel;
-        Gio.DBus.session.call(NAME, PATH, IFACE, method, params, null, Gio.DBusCallFlags.NONE, 10000, cancel,
+        Gio.DBus.session.call(NAME, PATH, iface, method, params, null, Gio.DBusCallFlags.NONE, 10000, cancel,
             (conn, res) => {
                 let reply;
                 try {
@@ -123,7 +171,8 @@ export default class AmmoniteLinkExtension extends Extension {
         const send = (mime, bytes) => {
             if (cancel.is_cancelled() || !bytes || bytes.length === 0)
                 return;
-            this._call('Add', new GLib.Variant('(sayas)', [mime, bytes, offered]));
+            const marks = stType === St.ClipboardType.PRIMARY ? [...offered, PRIMARY_MARK] : offered;
+            this._call('Add', new GLib.Variant('(sayas)', [mime, bytes, marks]));
         };
         const image = IMAGE_TYPES.find(t => offered.includes(t));
         // Browsers offer an image with its address as text, so prefer the image there.

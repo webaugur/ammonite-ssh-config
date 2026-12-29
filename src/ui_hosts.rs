@@ -33,7 +33,7 @@ impl HostsUi {
         let rotate = gtk::Button::with_label("Regenerate and Distribute…");
         rotate.add_css_class("suggested-action");
 
-        let page = make_page("SSH servers on your network.", &[&discover, &scan, &add]);
+        let page = make_page("Computers you share with and SSH servers.", &[&discover, &scan, &add]);
 
         let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         bottom.set_margin_top(8);
@@ -116,7 +116,15 @@ impl Ui {
 
         preserve_scroll(&self.hosts_ui.page, || {
             clear(&self.hosts_ui.page.list);
-            if hosts.is_empty() {
+            let peers = self.link_ui.unpaired(&hosts);
+            let none = hosts.is_empty() && peers.is_empty();
+            for p in peers {
+                if !hosts.iter().any(|h| h.link.is_none() && h.address == p.address) {
+                    self.hosts_ui.page.list.append(&self.peer_row(p));
+                }
+            }
+            let all = hosts.clone();
+            if none {
                 empty_row(
                     &self.hosts_ui.page.list,
                     "No SSH hosts found. Add a host manually or scan the network.",
@@ -124,6 +132,9 @@ impl Ui {
             }
             for h in hosts {
                 let mut source = h.source_label().to_string();
+                if h.link.is_some() {
+                    source = format!("Paired · {source}");
+                }
                 if matches!(h.source, Source::Saved | Source::Config) {
                     if let Some(d) = self
                         .hosts_ui
@@ -155,6 +166,14 @@ impl Ui {
                     });
                 }
 
+                if h.link.is_some() {
+                    outer.append(&self.manage_button(&h));
+                    self.hosts_ui.page.list.append(&row);
+                    continue;
+                }
+                if let Some(p) = self.link_ui.peer_at(&h.address, &all) {
+                    outer.append(&self.pair_button(p));
+                }
                 if matches!(h.source, Source::Avahi | Source::Scan) {
                     let save = icon_button("list-add-symbolic", "Save Host");
                     let ui = self.clone();

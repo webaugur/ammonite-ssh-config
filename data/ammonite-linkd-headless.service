@@ -1,0 +1,15 @@
+[Unit]
+Description=Ammonite Link user daemon (headless)
+Conflicts=ammonite-linkd.service
+
+[Service]
+Type=dbus
+BusName=com.webaugur.AmmoniteLink.Daemon
+ExecStart=/usr/bin/ammonite-linkd
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

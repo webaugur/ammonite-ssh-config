@@ -1,0 +1,279 @@
+use super::*;
+use crate::confirm::Probe;
+
+#[derive(Default)]
+struct Fake {
+    pin: bool,
+    headless: bool,
+    tx: Mutex<Option<mpsc::Sender<Result<String>>>>,
+    prompt: Mutex<String>,
+    cancels: AtomicUsize,
+}
+
+impl Fake {
+    fn press(&self) {
+        self.tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(Ok("pressed".into()))
+            .unwrap();
+    }
+}
+
+impl Confirmer for Fake {
+    fn probe(&self) -> Result<Probe> {
+        Ok(Probe {
+            headless: self.headless,
+            button: !self.pin,
+        })
+    }
+    fn start(
+        &self,
+        _: &str,
+        secs: u32,
+        _: bool,
+        prompt: &str,
+    ) -> Result<mpsc::Receiver<Result<String>>> {
+        let (tx, rx) = mpsc::channel();
+        let t2 = tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs as u64));
+            let _ = t2.send(Ok("timeout".into()));
+        });
+        *self.tx.lock().unwrap() = Some(tx);
+        *self.prompt.lock().unwrap() = prompt.into();
+        Ok(rx)
+    }
+    fn cancel(&self, _: &str) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct Node {
+    _t: tempfile::TempDir,
+    m: Arc<Manager>,
+    f: Arc<Fake>,
+    ev: Arc<Mutex<Vec<String>>>,
+}
+
+const HOSTKEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+fn node(name: &str, f: Fake, window: u32) -> Node {
+    let t = tempfile::tempdir().unwrap();
+    let data = t.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(t.path().join("hk"), HOSTKEY).unwrap();
+    let f = Arc::new(f);
+    let ev: Arc<Mutex<Vec<String>>> = Arc::default();
+    let e2 = ev.clone();
+    let m = Manager::new(
+        Config {
+            store: Store::new(t.path().join(".ssh")),
+            data,
+            name: name.into(),
+            host: name.into(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            loopback: true,
+            avahi: None,
+            confirmer: Some(f.clone()),
+            window,
+            default_on: true,
+            relay: None,
+            lan_mouse_cert: None,
+            host_key: t.path().join("hk"),
+        },
+        move |e| {
+            let s = match e {
+                Event::Changed => return,
+                Event::Prompt(_) => "prompt".into(),
+                Event::PromptDone(_) => "done".into(),
+                Event::Clip(_, d) => format!("clip {}", String::from_utf8_lossy(&d)),
+            };
+            e2.lock().unwrap().push(s);
+        },
+    );
+    Node { _t: t, m, f, ev }
+}
+
+fn wait(n: &Node, state: &str) -> Pairing {
+    for _ in 0..300 {
+        if let Some(p) = n.m.status().pairing {
+            if p.state == state {
+                return p;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    panic!("never reached {state}: {:?}", n.m.status().pairing);
+}
+
+fn start(a: &Node, b: &Node) -> (Pairing, Pairing) {
+    a.m.pair(
+        &format!("127.0.0.1:{}", b.m.status().port),
+        vec!["clipboard".into()],
+    )
+    .unwrap();
+    (wait(a, "waiting"), wait(b, "waiting"))
+}
+
+fn keys(n: &Node) -> String {
+    std::fs::read_to_string(n.m.cfg.store.authorized_path()).unwrap_or_default()
+}
+
+#[test]
+fn pair_sync_optin_unpair() {
+    let (a, b) = (
+        node("A", Fake::default(), 30),
+        node("B", Fake::default(), 30),
+    );
+    let (pa, pb) = start(&a, &b);
+    assert_eq!(pa.code, pb.code);
+    assert!(pb.body.contains("power button") && pb.body.contains("Clipboard"));
+    assert!(b.m.call("accept", &json!({"request": pb.request})).is_err());
+    b.f.press();
+    let (ha, hb) = (wait(&a, "paired").host_id, wait(&b, "paired").host_id);
+    assert!(b.f.cancels.load(Ordering::SeqCst) > 0);
+    assert_eq!(*b.ev.lock().unwrap(), ["prompt", "done"]);
+    let (h, l) = b.m.by_host(&hb).unwrap();
+    assert_eq!(l.fingerprint, a.m.status().fingerprint);
+    assert!(l.sharing.clipboard && !l.ssh_shell_access);
+    assert!(keys(&b).starts_with("restrict,command=\"/usr/bin/ammonite-linkd --ssh-relay "));
+    assert!(h.host_key_alias.is_some());
+    assert_eq!(
+        a.m.call("ping", &json!({"host": ha})).unwrap()["reply"],
+        "ok"
+    );
+    a.m.send_clip("text/plain", b"hello");
+    for _ in 0..100 {
+        if b.ev.lock().unwrap().len() == 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(b.ev.lock().unwrap()[2], "clip hello");
+    b.m.set_feature(&hb, "clipboard", "off").unwrap();
+    let (x, y) = a.m.by_host(&ha).unwrap();
+    assert_eq!(
+        a.m.request(&x, &y, "clip", "text/plain", Some(b"no"))
+            .unwrap(),
+        "off"
+    );
+    b.m.set_feature(&hb, "ssh", "on").unwrap();
+    assert!(keys(&b).starts_with("ssh-ed25519 "));
+    b.m.set_feature(&hb, "ssh", "off").unwrap();
+    assert!(keys(&b).starts_with("restrict,"));
+    b.m.unpair(&hb).unwrap();
+    assert_eq!(keys(&b), "");
+    assert!(b
+        .m
+        .identity()
+        .unwrap()
+        .1
+        .get(l.secret_ref.as_ref().unwrap())
+        .is_err());
+    assert!(a.m.call("ping", &json!({"host": ha})).is_err());
+}
+
+#[test]
+fn decline_block_and_busy() {
+    let (a, b, c) = (
+        node("A", Fake::default(), 30),
+        node("B", Fake::default(), 30),
+        node("C", Fake::default(), 30),
+    );
+    let (_, pb) = start(&a, &b);
+    c.m.pair(
+        &format!("127.0.0.1:{}", b.m.status().port),
+        vec!["clipboard".into()],
+    )
+    .unwrap();
+    assert!(wait(&c, "failed").message.contains("busy"));
+    b.m.call("block", &json!({"request": pb.request})).unwrap();
+    wait(&a, "declined");
+    wait(&b, "declined");
+    assert_eq!(b.m.status().blocked.len(), 1);
+    assert!(b.m.paired().is_empty() && keys(&b).is_empty());
+    a.m.pair(
+        &format!("127.0.0.1:{}", b.m.status().port),
+        vec!["clipboard".into()],
+    )
+    .unwrap();
+    wait(&a, "failed");
+}
+
+#[test]
+fn timeout_and_cancel() {
+    let (a, b) = (
+        node("A", Fake::default(), 30),
+        node("B", Fake::default(), 1),
+    );
+    start(&a, &b);
+    wait(&b, "timeout");
+    wait(&a, "timeout");
+    assert!(b.m.status().dropped == 0);
+    a.m.pair(
+        &format!("127.0.0.1:{}", b.m.status().port),
+        vec!["clipboard".into()],
+    )
+    .unwrap();
+    wait(&a, "failed");
+    assert_eq!(b.m.status().dropped, 1);
+
+    let (a, b) = (
+        node("A", Fake::default(), 30),
+        node("B", Fake::default(), 30),
+    );
+    let (pa, _) = start(&a, &b);
+    a.m.call("cancel", &json!({"request": pa.request})).unwrap();
+    wait(&b, "cancelled");
+    assert!(b.f.cancels.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn pin_fallback_headless() {
+    let (a, b) = (
+        node("A", Fake::default(), 30),
+        node(
+            "B",
+            Fake {
+                pin: true,
+                headless: true,
+                ..Default::default()
+            },
+            30,
+        ),
+    );
+    let (pa, pb) = start(&a, &b);
+    assert!(pa.pin.is_empty() && pa.method == "pin");
+    assert!(b.f.prompt.lock().unwrap().contains(&pb.pin));
+    a.m.call("pin", &json!({"request": pa.request, "pin": pb.pin}))
+        .unwrap();
+    wait(&a, "paired");
+    assert!(b.ev.lock().unwrap().is_empty());
+}
+
+#[test]
+fn switches_and_scope() {
+    let a = node("A", Fake::default(), 30);
+    a.m.call("receive", &json!({"on": false})).unwrap();
+    assert!(!a.m.status().listening);
+    a.m.call("sharing", &json!({"on": false})).unwrap();
+    assert!(a.m.pair("127.0.0.1:9", vec!["clipboard".into()]).is_err());
+    assert!(
+        is_live("quiet boot=casper")
+            && is_live("rd.live.image")
+            && !is_live("root=ZFS=rpool/ROOT quiet")
+    );
+    assert!(
+        !on_lan("127.0.0.1".parse().unwrap(), false) && !on_lan("8.8.8.8".parse().unwrap(), false)
+    );
+    assert_eq!(
+        lan_mouse_fingerprint("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----")
+            .unwrap()
+            .len(),
+        95
+    );
+}

@@ -65,6 +65,11 @@ impl<R: Read, W: Write> Framed<R, W> {
 
     /// None on a clean end of stream.
     pub fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.recv_max(MAX_FRAME)
+    }
+
+    /// Like recv, with a tighter limit for unauthenticated peers.
+    pub fn recv_max(&mut self, max: usize) -> io::Result<Option<Vec<u8>>> {
         let mut len = [0u8; 4];
         loop {
             match self.reader.read(&mut len[..1]) {
@@ -76,7 +81,7 @@ impl<R: Read, W: Write> Framed<R, W> {
         }
         self.reader.read_exact(&mut len[1..])?;
         let n = u32::from_be_bytes(len) as usize;
-        if n > MAX_FRAME {
+        if n > max.min(MAX_FRAME) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "frame too large",

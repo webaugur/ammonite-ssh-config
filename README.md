@@ -7,6 +7,11 @@ Ammonite Link is the host-sharing app growing out of ammonite-ssh-config. See [d
 - History is stored in `~/.local/share/ammonite-link/clipboard`. The host search export for doclog is `~/.local/share/ammonite-link/search-hosts.json`.
 - `ammonite-link --host ID` opens the Hosts page with that host selected.
 
+- `helper/`: ammonite-link-powerkey, the D-Bus activated root helper that waits for a power-button press.
+- To pair, open Hosts and choose Pair. Compare the six-digit code and press the other computer's power button within 30 seconds.
+- `ammonite-link ctl` lists the command-line controls. Headless setup is described in `/etc/ammonite-link/headless.conf`.
+- Pairing secrets live in `~/.ssh/ammonite-link/` (0600 files).
+
 ## SSH key management
 
 SSH key manager for the Ammonite desktop, written in Rust with GTK4 and libadwaita.

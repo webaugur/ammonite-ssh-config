@@ -1,7 +1,17 @@
 //! Ammonite Link daemon modules. No GTK.
+pub mod bus;
 pub mod clipboard;
+pub mod confirm;
+pub mod crypto;
+pub mod discovery;
 pub mod fsutil;
+pub mod limits;
+pub mod manager;
+pub mod notify;
+pub mod proto;
 pub mod search;
+pub mod secrets;
 pub mod transport;
+pub mod wire;
 
 pub type Result<T> = std::result::Result<T, String>;

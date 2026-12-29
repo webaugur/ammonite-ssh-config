@@ -1,0 +1,1263 @@
+//! Discovery, pairing and paired-peer traffic.
+use crate::confirm::Confirmer;
+use crate::crypto::{self, Dh};
+use crate::discovery::{self, Discovery};
+use crate::fsutil::write_private;
+use crate::limits::{Limiter, Outcome};
+use crate::proto::{self, Agreed, First, Material, Msg};
+use crate::secrets::Secrets;
+use crate::wire::{after, decode, Got, Stream, Wire};
+use crate::Result;
+use ammonite_ssh_config::hosts::{local_user, Host, Source};
+use ammonite_ssh_config::link::{
+    cap_label, valid_id, Audio, Blocked, Link, Pairing, Peer, Sharing, Status, Transport, AVAILABLE,
+};
+use ammonite_ssh_config::public_key;
+use ammonite_ssh_config::store::Store;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub enum Event {
+    Changed,
+    Prompt(Pairing),
+    PromptDone(String),
+    Clip(String, Vec<u8>),
+}
+
+pub struct Config {
+    pub store: Store,
+    pub data: PathBuf,
+    pub name: String,
+    pub host: String,
+    pub bind: SocketAddr,
+    pub loopback: bool,
+    pub avahi: Option<String>,
+    pub confirmer: Option<Arc<dyn Confirmer>>,
+    pub window: u32,
+    pub default_on: bool,
+    pub relay: Option<PathBuf>,
+    pub lan_mouse_cert: Option<PathBuf>,
+    pub host_key: PathBuf,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Settings {
+    sharing: bool,
+    receive: bool,
+    #[serde(default)]
+    blocked: Vec<Blocked>,
+}
+
+enum Ctl {
+    Decline,
+    Block,
+    Cancel,
+    Pin(String),
+}
+
+struct Session {
+    ctl: mpsc::Sender<Ctl>,
+}
+
+struct Listener {
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+struct Inner {
+    set: Settings,
+    peers: Vec<Peer>,
+    pairing: Option<Pairing>,
+    session: Option<Session>,
+    listener: Option<Listener>,
+    disco: Option<Discovery>,
+    generation: u64,
+    announced: bool,
+    error: String,
+    limits: Limiter,
+    identity: Option<(Arc<Dh>, Secrets)>,
+}
+
+pub struct Manager {
+    cfg: Config,
+    inner: Mutex<Inner>,
+    events: Box<dyn Fn(Event) + Send + Sync>,
+    epoch: Instant,
+    conns: AtomicUsize,
+    sending: Mutex<std::collections::HashSet<String>>,
+    store_lock: Mutex<()>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Request {
+    op: String,
+    #[serde(default)]
+    mime: String,
+}
+
+/// Same test as Ammonite's live initramfs hook.
+pub fn is_live(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|a| {
+        matches!(
+            a,
+            "root=live"
+                | "rd.live.image"
+                | "rd.live.image=1"
+                | "rd.live.image=yes"
+                | "rd.live.image=true"
+                | "rd.live.image=on"
+                | "boot=casper"
+                | "boot=live"
+        ) || a.starts_with("root=live:")
+            || a.starts_with("root=liveiso:")
+    })
+}
+
+pub fn on_lan(ip: IpAddr, loopback: bool) -> bool {
+    let IpAddr::V4(ip) = ip else { return false };
+    if loopback {
+        return ip.is_loopback();
+    }
+    ip.is_private()
+        && ammonite_ssh_config::discovery::lan_interfaces()
+            .unwrap_or_default()
+            .iter()
+            .any(|l| l.contains(ip))
+}
+
+fn authorized_line(peer: &str, key: &str, shell: bool) -> Result<String> {
+    let k = public_key::parse_single(key, false)?;
+    let body = format!("{} {} ammonite-link:{peer}", k.key_type, k.data);
+    Ok(if shell {
+        body
+    } else {
+        format!("restrict,command=\"/usr/bin/ammonite-linkd --ssh-relay {peer}\" {body}")
+    })
+}
+
+fn valid_fp(s: &Option<String>) -> Option<String> {
+    s.clone().filter(|f| {
+        f.len() <= 128
+            && !f.is_empty()
+            && f.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b":+/=-_".contains(&b))
+    })
+}
+
+/// Lan Mouse's fingerprint: colon-separated SHA-256 of the certificate DER.
+pub fn lan_mouse_fingerprint(pem: &str) -> Option<String> {
+    use base64::Engine;
+    use sha2::Digest;
+    let body = pem
+        .split("-----BEGIN CERTIFICATE-----")
+        .nth(1)?
+        .split("-----END CERTIFICATE-----")
+        .next()?;
+    let b64: String = body.split_whitespace().collect();
+    let der = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    Some(
+        sha2::Sha256::digest(&der)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
+fn spaced(c: &str) -> String {
+    if c.len() == 6 {
+        format!("{} {}", &c[..3], &c[3..])
+    } else {
+        c.into()
+    }
+}
+
+fn describe(p: &mut Pairing) {
+    let caps = p
+        .caps
+        .iter()
+        .map(|c| cap_label(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let who = format!("{} ({}) wants to share: {caps}.", p.peer_name, p.peer_host);
+    if p.method == "pin" {
+        p.title = format!("Pairing PIN {}", spaced(&p.pin));
+        p.body = format!(
+            "{who}\nPIN: {}\nTo accept, type this PIN on the other computer within {} seconds.",
+            p.pin, p.seconds
+        );
+    } else {
+        p.title = format!("Pairing code {}", spaced(&p.code));
+        p.body = format!("Code {}\n{who}\nCheck that this code matches, then press this computer's power button within {} seconds to accept.", spaced(&p.code), p.seconds);
+    }
+}
+
+impl Manager {
+    pub fn new(cfg: Config, events: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
+        let set = std::fs::read(cfg.data.join("settings.json"))
+            .ok()
+            .and_then(|d| serde_json::from_slice(&d).ok())
+            .unwrap_or(Settings {
+                sharing: cfg.default_on,
+                receive: true,
+                blocked: Vec::new(),
+            });
+        let m = Arc::new(Self {
+            inner: Mutex::new(Inner {
+                set,
+                peers: vec![],
+                pairing: None,
+                session: None,
+                listener: None,
+                disco: None,
+                generation: 0,
+                announced: false,
+                error: String::new(),
+                limits: Limiter::default(),
+                identity: None,
+            }),
+            cfg,
+            events: Box::new(events),
+            epoch: Instant::now(),
+            conns: AtomicUsize::new(0),
+            sending: Mutex::default(),
+            store_lock: Mutex::new(()),
+        });
+        m.serve_relay();
+        m.apply();
+        m
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn now(&self) -> u64 {
+        self.epoch.elapsed().as_secs()
+    }
+
+    fn changed(&self) {
+        (self.events)(Event::Changed);
+    }
+
+    fn identity(&self) -> Result<(Arc<Dh>, Secrets)> {
+        let mut i = self.lock();
+        if let Some(x) = &i.identity {
+            return Ok(x.clone());
+        }
+        let s = Secrets::open(self.cfg.store.dir())?;
+        let x = (Arc::new(s.identity()?), s);
+        i.identity = Some(x.clone());
+        Ok(x)
+    }
+
+    fn paired(&self) -> Vec<(Host, Link)> {
+        self.cfg
+            .store
+            .saved_hosts()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|h| h.link.clone().map(|l| (h, l)))
+            .collect()
+    }
+
+    fn by_peer(&self, peer: &str) -> Option<(Host, Link)> {
+        self.paired().into_iter().find(|(_, l)| l.peer_id == peer)
+    }
+
+    fn by_host(&self, id: &str) -> Result<(Host, Link)> {
+        self.paired()
+            .into_iter()
+            .find(|(h, _)| h.stable_id() == id)
+            .ok_or_else(|| "This host is not paired.".into())
+    }
+
+    fn save(&self, s: &Settings) -> Result<()> {
+        write_private(
+            &self.cfg.data.join("settings.json"),
+            &serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?,
+        )
+    }
+
+    /// Bring the listener and the announcement in line with the settings.
+    pub fn apply(self: &Arc<Self>) {
+        let any = !self.paired().is_empty();
+        let want = {
+            let i = self.lock();
+            i.set.sharing && (i.set.receive || any || i.session.is_some())
+        };
+        if !want {
+            let mut i = self.lock();
+            if let Some(l) = i.listener.take() {
+                l.stop.store(true, Ordering::SeqCst);
+            }
+            i.disco = None;
+            i.generation += 1;
+            i.announced = false;
+            i.peers.clear();
+            i.error.clear();
+            drop(i);
+            self.changed();
+            return;
+        }
+        if let Err(e) = self.listen() {
+            eprintln!("{e}");
+            self.lock().error = e;
+        }
+        self.changed();
+    }
+
+    fn listen(self: &Arc<Self>) -> Result<()> {
+        let (id, _) = self.identity()?;
+        let mut i = self.lock();
+        if i.listener.is_none() {
+            let l = TcpListener::bind(self.cfg.bind)
+                .or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::AddrInUse {
+                        TcpListener::bind((self.cfg.bind.ip(), 0))
+                    } else {
+                        Err(e)
+                    }
+                })
+                .map_err(|e| format!("Cannot listen for other computers: {e}"))?;
+            let port = l.local_addr().map_err(|e| e.to_string())?.port();
+            l.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let stop = Arc::new(AtomicBool::new(false));
+            i.listener = Some(Listener {
+                port,
+                stop: stop.clone(),
+            });
+            let me = self.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match l.accept() {
+                        Ok((s, from)) => {
+                            let _ = s.set_nonblocking(false);
+                            me.spawn_conn(Stream::Tcp(s), Some(from.ip()), None);
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                    }
+                }
+            });
+        }
+        if i.disco.is_some() {
+            return Ok(());
+        }
+        let Some(addr) = self.cfg.avahi.clone() else {
+            return Ok(());
+        };
+        let fp = crypto::fingerprint(&id.public());
+        let me = Peer {
+            id: crypto::id_of(&id.public()),
+            name: self.cfg.name.clone(),
+            port: i.listener.as_ref().map_or(0, |l| l.port),
+            version: discovery::VERSION,
+            caps: AVAILABLE.iter().map(|s| s.to_string()).collect(),
+            fingerprint: fp[..16].into(),
+            ..Default::default()
+        };
+        i.generation += 1;
+        let g = i.generation;
+        let (a, b) = (self.clone(), self.clone());
+        let lb = self.cfg.loopback;
+        i.disco = Some(discovery::start(
+            addr,
+            me,
+            discovery::Hooks {
+                allowed: Box::new(move |s| s.parse().is_ok_and(|ip| on_lan(ip, lb))),
+                changed: Box::new(move |p| {
+                    let mut i = a.lock();
+                    if i.generation == g {
+                        i.peers = p;
+                        drop(i);
+                        a.changed();
+                    }
+                }),
+                state: Box::new(move |r| {
+                    let mut i = b.lock();
+                    if i.generation != g {
+                        return;
+                    }
+                    match r {
+                        Ok(()) => {
+                            i.announced = true;
+                            i.error.clear();
+                        }
+                        Err(e) => {
+                            eprintln!("Discovery unavailable: {e}");
+                            i.announced = false;
+                            i.error = format!("Discovery is unavailable: {e}");
+                            i.disco = None;
+                            i.peers.clear();
+                            let c = b.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_secs(30));
+                                c.apply();
+                            });
+                        }
+                    }
+                    drop(i);
+                    b.changed();
+                }),
+            },
+        ));
+        Ok(())
+    }
+
+    pub fn status(&self) -> Status {
+        let i = self.lock();
+        let public = i.identity.as_ref().map(|(d, _)| d.public());
+        Status {
+            id: public.map(|p| crypto::id_of(&p)).unwrap_or_default(),
+            name: self.cfg.name.clone(),
+            fingerprint: public.map(|p| crypto::fingerprint(&p)).unwrap_or_default(),
+            sharing: i.set.sharing,
+            receive: i.set.receive,
+            listening: i.listener.is_some(),
+            port: i.listener.as_ref().map_or(0, |l| l.port),
+            announced: i.announced,
+            available: AVAILABLE.iter().map(|s| s.to_string()).collect(),
+            peers: i.peers.clone(),
+            blocked: i.set.blocked.clone(),
+            pairing: i.pairing.clone(),
+            dropped: i.limits.dropped,
+            error: i.error.clone(),
+        }
+    }
+
+    fn spawn_conn(self: &Arc<Self>, s: Stream, from: Option<IpAddr>, relay: Option<String>) {
+        if self.conns.fetch_add(1, Ordering::SeqCst) >= 16 {
+            self.conns.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = me.handle(s, from, relay) {
+                eprintln!("Connection ended: {e}");
+            }
+            me.conns.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
+    fn serve_relay(self: &Arc<Self>) {
+        let Some(p) = self.cfg.relay.clone() else {
+            return;
+        };
+        let _ = std::fs::remove_file(&p);
+        let Ok(l) = UnixListener::bind(&p) else {
+            eprintln!("Cannot create {}.", p.display());
+            return;
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                me.spawn_conn(Stream::Unix(s), None, Some(String::new()));
+            }
+        });
+    }
+
+    fn handle(
+        self: &Arc<Self>,
+        s: Stream,
+        from: Option<IpAddr>,
+        relay: Option<String>,
+    ) -> Result<()> {
+        if let Some(ip) = from {
+            if !on_lan(ip, self.cfg.loopback) {
+                return Ok(());
+            }
+        }
+        if !self.lock().set.sharing {
+            return Ok(());
+        }
+        let until = after(5);
+        let mut w = Wire::new(s)?;
+        let only = match relay {
+            Some(_) => Some(String::from_utf8(w.recv_raw(until)?).map_err(|_| "Bad relay.")?),
+            None => None,
+        };
+        let (first, raw) = w.recv::<First>(until)?;
+        match first {
+            First::Pair { .. } => match from {
+                Some(ip) if only.is_none() => self.incoming(w, &raw, ip, until),
+                _ => Ok(()),
+            },
+            First::Open { from: peer, to, .. } => {
+                if only.is_some_and(|o| o != peer) {
+                    return Ok(());
+                }
+                let (id, secrets) = self.identity()?;
+                if to != crypto::id_of(&id.public()) {
+                    return Ok(());
+                }
+                let Some((_, l)) = self.by_peer(&peer) else {
+                    return Ok(());
+                };
+                let key = secrets.get(l.secret_ref.as_deref().unwrap_or(""))?;
+                proto::accept(&mut w, &raw, &key[..], until)?;
+                let req: Request = w.open(after(10))?;
+                let reply = match req.op.as_str() {
+                    "ping" => "ok",
+                    "clip" => {
+                        let data = w.open_raw(after(20))?;
+                        // Re-read: the toggle may have changed meanwhile.
+                        match self.by_peer(&peer) {
+                            Some((_, l))
+                                if l.sharing.clipboard
+                                    && l.granted.iter().any(|c| c == "clipboard") =>
+                            {
+                                (self.events)(Event::Clip(req.mime, data));
+                                "ok"
+                            }
+                            _ => "off",
+                        }
+                    }
+                    _ => "unsupported",
+                };
+                w.seal(&reply)
+            }
+        }
+    }
+
+    fn begin(&self, p: Pairing) -> Result<mpsc::Receiver<Ctl>> {
+        let mut i = self.lock();
+        if i.session.is_some() {
+            return Err("Another pairing is in progress.".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        i.session = Some(Session { ctl: tx });
+        i.pairing = Some(p);
+        Ok(rx)
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Pairing)) -> Pairing {
+        let mut i = self.lock();
+        let p = i.pairing.get_or_insert_with(Default::default);
+        f(p);
+        let out = p.clone();
+        drop(i);
+        self.changed();
+        out
+    }
+
+    fn finish(self: &Arc<Self>, state: &str, msg: &str, host: &str) {
+        self.update(|p| {
+            p.state = state.into();
+            p.message = msg.into();
+            p.host_id = host.into();
+            p.pin.clear();
+            p.body.clear();
+        });
+        self.lock().session = None;
+        self.apply();
+    }
+
+    fn incoming(
+        self: &Arc<Self>,
+        mut w: Wire,
+        raw: &[u8],
+        ip: IpAddr,
+        until: Instant,
+    ) -> Result<()> {
+        let addr = ip.to_string();
+        {
+            let mut i = self.lock();
+            if !i.set.receive || i.set.blocked.iter().any(|b| b.address == addr) {
+                return Ok(());
+            }
+            if i.session.is_some() {
+                drop(i);
+                proto::refuse(&mut w, "busy");
+                return Ok(());
+            }
+            if i.limits.handshake(&addr, self.now()).is_err() {
+                return Ok(());
+            }
+        }
+        let Some(conf) = self.cfg.confirmer.clone() else {
+            return Ok(());
+        };
+        let probe = conf
+            .probe()
+            .map_err(|e| format!("Pairing request refused: {e}"))?;
+        let (id, _) = self.identity()?;
+        let port = self.status().port;
+        let mut a = proto::respond(
+            &mut w,
+            raw,
+            &id,
+            &self.cfg.name,
+            &self.cfg.host,
+            port,
+            until,
+        )?;
+        let peer = crypto::id_of(&a.peer_key);
+        if a.caps.iter().any(|c| !AVAILABLE.contains(&c.as_str())) {
+            proto::refuse(&mut w, "unavailable");
+            return Ok(());
+        }
+        if self.by_peer(&peer).is_some() {
+            proto::refuse(&mut w, "paired");
+            return Ok(());
+        }
+        {
+            let mut i = self.lock();
+            if i.set.blocked.iter().any(|b| b.id == peer)
+                || i.limits.admit(&addr, &peer, self.now()).is_err()
+            {
+                return Ok(());
+            }
+        }
+        let req = crypto::hex(&crypto::random::<8>());
+        let mut p = Pairing {
+            request: req.clone(),
+            state: "waiting".into(),
+            method: if probe.button { "button" } else { "pin" }.into(),
+            code: a.code.clone(),
+            pin: if probe.button {
+                String::new()
+            } else {
+                crypto::new_pin()
+            },
+            peer_name: a.peer.name.clone(),
+            peer_host: if a.peer.host.is_empty() {
+                addr.clone()
+            } else {
+                format!("{}, {addr}", a.peer.host)
+            },
+            caps: a.caps.clone(),
+            seconds: self.cfg.window,
+            ..Default::default()
+        };
+        describe(&mut p);
+        let ctl = match self.begin(p.clone()) {
+            Ok(c) => c,
+            Err(_) => {
+                proto::refuse(&mut w, "busy");
+                return Ok(());
+            }
+        };
+        let prompt = format!("{}\n{}", p.title, p.body);
+        let verdict = (|| -> std::result::Result<(), (&'static str, Outcome)> {
+            let helper = conf
+                .start(&req, self.cfg.window, probe.button, &prompt)
+                .map_err(|_| ("unavailable", Outcome::Expired))?;
+            if !probe.headless {
+                (self.events)(Event::Prompt(p.clone()));
+            }
+            self.changed();
+            w.send(&Msg::Method {
+                pin: !probe.button,
+                secs: self.cfg.window,
+            })
+            .map_err(|_| ("cancelled", Outcome::Expired))?;
+            let end = after(self.cfg.window as u64);
+            loop {
+                match ctl.try_recv() {
+                    Ok(Ctl::Block) => {
+                        let _ = self.block(Blocked {
+                            id: peer.clone(),
+                            address: addr.clone(),
+                            name: p.peer_name.clone(),
+                        });
+                        return Err(("declined", Outcome::Declined));
+                    }
+                    Ok(Ctl::Decline | Ctl::Cancel) => return Err(("declined", Outcome::Declined)),
+                    _ => {}
+                }
+                match helper.try_recv() {
+                    Ok(Ok(r)) if r == "pressed" && probe.button => return Ok(()),
+                    Ok(Ok(r)) if r == "timeout" => return Err(("timeout", Outcome::Expired)),
+                    Ok(Ok(_)) => return Err(("cancelled", Outcome::Expired)),
+                    Ok(Err(e)) => {
+                        eprintln!("Confirmation failed: {e}");
+                        return Err(("unavailable", Outcome::Expired));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err(("unavailable", Outcome::Expired))
+                    }
+                    Err(_) => {}
+                }
+                if Instant::now() > end + Duration::from_secs(if probe.button { 5 } else { 0 }) {
+                    return Err(("timeout", Outcome::Expired));
+                }
+                match w.poll(Duration::from_millis(50)) {
+                    Got::Idle => {}
+                    Got::Frame(f) if !probe.button => {
+                        let m = decode::<Msg>(&f).map_err(|_| ("cancelled", Outcome::Expired))?;
+                        return match proto::pin_respond(&mut w, &mut a, &p.pin, m, after(5)) {
+                            // The session must still be allowed to accept.
+                            Ok(true) if conf.probe().is_ok() => Ok(()),
+                            Ok(true) => Err(("unavailable", Outcome::Expired)),
+                            _ => Err(("pin", Outcome::Declined)),
+                        };
+                    }
+                    _ => return Err(("cancelled", Outcome::Expired)),
+                }
+            }
+        })();
+        conf.cancel(&req);
+        if !probe.headless {
+            (self.events)(Event::PromptDone(req));
+        }
+        match verdict {
+            Err((why, o)) => {
+                proto::refuse(&mut w, why);
+                self.lock().limits.record(&addr, &peer, o, self.now());
+                let state = match why {
+                    "declined" | "timeout" | "cancelled" => why,
+                    _ => "failed",
+                };
+                self.finish(state, &proto::refused(why), "");
+            }
+            Ok(()) => {
+                self.lock()
+                    .limits
+                    .record(&addr, &peer, Outcome::Accepted, self.now());
+                match proto::send_accept(&mut w, &a)
+                    .and_then(|_| self.complete(&mut w, &a, ip, false))
+                {
+                    Ok(h) => self.finish("paired", &format!("Paired with {}.", a.peer.name), &h),
+                    Err(e) => self.finish("failed", &e, ""),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn block(&self, b: Blocked) -> Result<()> {
+        let mut i = self.lock();
+        i.set.blocked.retain(|x| x.id != b.id);
+        i.set.blocked.push(b);
+        self.save(&i.set)
+    }
+
+    pub fn pair(self: &Arc<Self>, target: &str, caps: Vec<String>) -> Result<String> {
+        proto::check_caps(&caps)?;
+        if caps.iter().any(|c| !AVAILABLE.contains(&c.as_str())) {
+            return Err("That feature is not available yet.".into());
+        }
+        let peer = {
+            let i = self.lock();
+            if !i.set.sharing {
+                return Err("Turn on sharing first.".into());
+            }
+            match i.peers.iter().find(|p| p.id == target) {
+                Some(p) => p.clone(),
+                None => {
+                    let sa: SocketAddr = target
+                        .parse()
+                        .or_else(|_| {
+                            target.parse::<Ipv4Addr>().map(|ip| {
+                                SocketAddr::from((ip, ammonite_ssh_config::link::DEFAULT_PORT))
+                            })
+                        })
+                        .map_err(|_| "Unknown computer. Enter an IPv4 address.")?;
+                    Peer {
+                        name: sa.ip().to_string(),
+                        address: sa.ip().to_string(),
+                        port: sa.port(),
+                        ..Default::default()
+                    }
+                }
+            }
+        };
+        let ip: IpAddr = peer.address.parse().map_err(|_| "Bad address.")?;
+        if !on_lan(ip, self.cfg.loopback) {
+            return Err("Pairing works only with computers on the local network.".into());
+        }
+        if !peer.id.is_empty() && self.by_peer(&peer.id).is_some() {
+            return Err("This computer is already paired.".into());
+        }
+        let req = crypto::hex(&crypto::random::<8>());
+        let ctl = self.begin(Pairing {
+            request: req.clone(),
+            outgoing: true,
+            state: "connecting".into(),
+            peer_name: peer.name.clone(),
+            peer_host: peer.address.clone(),
+            caps: caps.clone(),
+            ..Default::default()
+        })?;
+        self.apply();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let r = me.outgoing(SocketAddr::new(ip, peer.port), &peer.fingerprint, caps, ctl);
+            match r {
+                Ok(Ok((h, n))) => me.finish("paired", &format!("Paired with {n}."), &h),
+                Ok(Err(())) => me.finish("cancelled", "Pairing cancelled.", ""),
+                Err(e) => {
+                    let s = if e == proto::refused("declined") {
+                        "declined"
+                    } else if e == proto::refused("timeout") {
+                        "timeout"
+                    } else {
+                        "failed"
+                    };
+                    me.finish(s, &e, "");
+                }
+            }
+        });
+        Ok(req)
+    }
+
+    fn outgoing(
+        &self,
+        sa: SocketAddr,
+        fp: &str,
+        caps: Vec<String>,
+        ctl: mpsc::Receiver<Ctl>,
+    ) -> Result<std::result::Result<(String, String), ()>> {
+        let (id, _) = self.identity()?;
+        let s = TcpStream::connect_timeout(&sa, Duration::from_secs(5))
+            .map_err(|e| format!("Cannot reach the other computer: {e}"))?;
+        let mut w = Wire::new(Stream::Tcp(s))?;
+        let port = self.status().port;
+        let lost = |e: String| {
+            if e.contains("closed the connection") {
+                proto::refused("")
+            } else {
+                e
+            }
+        };
+        let mut a = proto::initiate(
+            &mut w,
+            &id,
+            &self.cfg.name,
+            &self.cfg.host,
+            port,
+            caps,
+            fp,
+            after(15),
+        )
+        .map_err(lost)?;
+        if self.by_peer(&crypto::id_of(&a.peer_key)).is_some() {
+            return Err("This computer is already paired. Unpair it first.".into());
+        }
+        let (Msg::Method { pin, secs }, _) = proto::expect(&mut w, after(10)).map_err(lost)? else {
+            return Err("Unexpected reply.".into());
+        };
+        let secs = secs.min(30);
+        self.update(|p| {
+            p.state = "waiting".into();
+            p.method = if pin { "pin" } else { "button" }.into();
+            p.code = a.code.clone();
+            p.peer_name = a.peer.name.clone();
+            p.seconds = secs;
+        });
+        let end = after(secs as u64 + 10);
+        let mut sent = false;
+        loop {
+            match ctl.try_recv() {
+                Ok(Ctl::Pin(code)) if pin && !sent => {
+                    sent = true;
+                    proto::pin_initiate(&mut w, &mut a, &code, after(10))?;
+                }
+                Ok(Ctl::Pin(_)) | Err(mpsc::TryRecvError::Empty) => {}
+                _ => return Ok(Err(())),
+            }
+            if Instant::now() > end {
+                return Err(proto::refused("timeout"));
+            }
+            match w.poll(Duration::from_millis(50)) {
+                Got::Idle => {}
+                Got::Closed => return Err("The other computer closed the connection.".into()),
+                Got::Frame(f) => {
+                    let m: Msg = decode(&f)?;
+                    if pin && !sent && matches!(m, Msg::Accepted { .. }) {
+                        return Err("Unexpected reply.".into());
+                    }
+                    proto::recv_accept(&mut w, &a, m)?;
+                    let h = self.complete(&mut w, &a, sa.ip(), true)?;
+                    return Ok(Ok((h, a.peer.name)));
+                }
+            }
+        }
+    }
+
+    fn material(&self, ssh_key: String) -> Material {
+        let host_key = std::fs::read_to_string(&self.cfg.host_key)
+            .ok()
+            .and_then(|k| public_key::parse_single(&k, false).ok())
+            .map(|k| format!("{} {}", k.key_type, k.data));
+        let lan_mouse = self
+            .cfg
+            .lan_mouse_cert
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| lan_mouse_fingerprint(&p));
+        Material {
+            user: local_user(),
+            ssh_key,
+            host_key,
+            lan_mouse,
+            rdp: None,
+        }
+    }
+
+    fn complete(&self, w: &mut Wire, a: &Agreed, ip: IpAddr, initiator: bool) -> Result<String> {
+        let (_, secrets) = self.identity()?;
+        let secret = crypto::derive(&a.secret[..], &a.transcript, "pair secret");
+        let (r, key) = secrets.create(&secret)?;
+        let mine = self.material(key);
+        let res = (|| {
+            let theirs: Material = if initiator {
+                w.seal(&mine)?;
+                w.open(after(10))?
+            } else {
+                let t = w.open(after(10))?;
+                w.seal(&mine)?;
+                t
+            };
+            let h = self.record(a, &theirs, ip, &r, initiator)?;
+            let done = (|| {
+                if initiator {
+                    w.seal(&"stored")?;
+                    w.open::<String>(after(10))?;
+                } else {
+                    w.open::<String>(after(10))?;
+                    w.seal(&"stored")?;
+                }
+                Ok::<(), String>(())
+            })();
+            if let Err(e) = done {
+                let _ = self.unpair(&h);
+                return Err(e);
+            }
+            Ok(h)
+        })();
+        if res.is_err() {
+            let _ = secrets.delete(&r);
+        }
+        res
+    }
+
+    fn record(
+        &self,
+        a: &Agreed,
+        m: &Material,
+        ip: IpAddr,
+        r: &str,
+        initiator: bool,
+    ) -> Result<String> {
+        let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let store = &self.cfg.store;
+        let peer = crypto::id_of(&a.peer_key);
+        let k = public_key::parse_single(&m.ssh_key, false)?;
+        if k.key_type != "ssh-ed25519" {
+            return Err("Unsupported SSH key from the other computer.".into());
+        }
+        let key = format!("{} {}", k.key_type, k.data);
+        let addr = ip.to_string();
+        let mut fresh = Host::new(&a.peer.name, &addr, 22, &m.user, Source::Saved);
+        fresh.validate()?;
+        let has = |c: &str| a.caps.iter().any(|x| x == c);
+        let mut l = Link::paired(
+            &peer,
+            Sharing {
+                input: has("input"),
+                clipboard: has("clipboard"),
+                audio: match (has("audio"), initiator) {
+                    (false, _) => Audio::Off,
+                    (true, true) => Audio::Receive,
+                    (true, false) => Audio::Send,
+                },
+                screen: has("screen"),
+                remote_workspace: has("workspace"),
+                ..Default::default()
+            },
+        );
+        l.fingerprint = crypto::fingerprint(&a.peer_key);
+        l.granted = a.caps.clone();
+        l.peer_ssh_key = Some(key.clone());
+        l.link_port = a.peer.port;
+        l.secret_ref = Some(r.into());
+        l.lan_mouse_fingerprint = valid_fp(&m.lan_mouse);
+        l.rdp_fingerprint = valid_fp(&m.rdp);
+        let alias = format!("ammonite-link-{peer}");
+        if m.host_key.is_some() {
+            l.ssh_host_alias = Some(alias.clone());
+        }
+        let host = match store
+            .all_saved_hosts()?
+            .into_iter()
+            .find(|h| h.same_endpoint(&fresh))
+        {
+            Some(h) if h.link.is_some() => {
+                return Err("Another paired host already uses this address.".into())
+            }
+            Some(h) => h,
+            None => {
+                fresh.host_key_alias = l.ssh_host_alias.clone();
+                fresh
+            }
+        };
+        store.set_link_key(&peer, &key, Some(&authorized_line(&peer, &key, false)?))?;
+        let saved = (|| {
+            if let Some(hk) = &m.host_key {
+                store.set_link_host_key(&alias, Some(hk))?;
+            }
+            store.set_host_link(&host, Some(l))
+        })();
+        match saved {
+            Ok(h) => Ok(h.stable_id()),
+            Err(e) => {
+                let _ = store.set_link_key(&peer, &key, None);
+                let _ = store.set_link_host_key(&alias, None);
+                Err(e)
+            }
+        }
+    }
+
+    pub fn unpair(&self, id: &str) -> Result<()> {
+        let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (h, l) = self.by_host(id)?;
+        let store = &self.cfg.store;
+        if let Some(k) = &l.peer_ssh_key {
+            store.set_link_key(&l.peer_id, k, None)?;
+        }
+        if let Some(r) = &l.secret_ref {
+            self.identity()?.1.delete(r)?;
+        }
+        if let Some(alias) = &l.ssh_host_alias {
+            store.set_link_host_key(alias, None)?;
+        }
+        store.update_host(&h.stable_id(), |h| {
+            if h.host_key_alias.is_some() && h.host_key_alias == l.ssh_host_alias {
+                h.host_key_alias = None;
+            }
+            h.link = None;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn set_feature(&self, id: &str, f: &str, v: &str) -> Result<()> {
+        let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, l) = self.by_host(id)?;
+        let on = v == "on" || v == "true";
+        if f != "transport" && !matches!(v, "on" | "off" | "true" | "false") {
+            return Err("Use on or off.".into());
+        }
+        let store = &self.cfg.store;
+        if f == "ssh" {
+            let k = l
+                .peer_ssh_key
+                .as_deref()
+                .ok_or("No SSH key for this host.")?;
+            store.set_link_key(&l.peer_id, k, Some(&authorized_line(&l.peer_id, k, on)?))?;
+        }
+        store.update_host(id, |h| {
+            let l = h.link.as_mut().ok_or("This host is not paired.")?;
+            match f {
+                "ssh" => l.ssh_shell_access = on,
+                "transport" => {
+                    l.transport = match v {
+                        "auto" => Transport::Auto,
+                        "direct" => Transport::Direct,
+                        "ssh" => Transport::Ssh,
+                        _ => return Err("Use auto, direct or ssh.".into()),
+                    }
+                }
+                "clipboard" => {
+                    if on && !l.granted.iter().any(|c| c == f) {
+                        return Err(
+                            "This was not approved when pairing. Pair again to add it.".into()
+                        );
+                    }
+                    l.sharing.clipboard = on;
+                }
+                _ => return Err("That feature is not available yet.".into()),
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn request(
+        &self,
+        h: &Host,
+        l: &Link,
+        op: &str,
+        mime: &str,
+        data: Option<&[u8]>,
+    ) -> Result<String> {
+        if l.transport == Transport::Ssh {
+            return Err("The SSH transport is not available yet.".into());
+        }
+        let (id, secrets) = self.identity()?;
+        let key = secrets.get(l.secret_ref.as_deref().unwrap_or(""))?;
+        // A discovered address is only a hint; the channel authenticates the peer.
+        let hint = self
+            .lock()
+            .peers
+            .iter()
+            .find(|p| p.id == l.peer_id)
+            .map(|p| (p.address.clone(), p.port));
+        let (addr, port) = hint.unwrap_or((h.address.clone(), l.link_port));
+        let ip: IpAddr = addr
+            .parse()
+            .map_err(|_| "No direct address for this host.")?;
+        let s = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(3))
+            .map_err(|e| format!("Cannot reach {}: {e}", h.name))?;
+        let mut w = Wire::new(Stream::Tcp(s))?;
+        proto::open(
+            &mut w,
+            &crypto::id_of(&id.public()),
+            &l.peer_id,
+            &key[..],
+            after(5),
+        )?;
+        w.seal(&Request {
+            op: op.into(),
+            mime: mime.into(),
+        })?;
+        if let Some(d) = data {
+            w.seal_raw(d)?;
+        }
+        w.open(after(20))
+    }
+
+    /// Send a local copy to every peer with clipboard sharing on. No queueing.
+    pub fn send_clip(self: &Arc<Self>, mime: &str, data: &[u8]) {
+        if !self.lock().set.sharing {
+            return;
+        }
+        let data = Arc::new(data.to_vec());
+        for (h, l) in self.paired() {
+            if !l.sharing.clipboard || !self.sending.lock().unwrap().insert(l.peer_id.clone()) {
+                continue;
+            }
+            let (me, mime, data) = (self.clone(), mime.to_string(), data.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = me.request(&h, &l, "clip", &mime, Some(&data)) {
+                    eprintln!("Clipboard not sent: {e}");
+                }
+                me.sending.lock().unwrap().remove(&l.peer_id);
+            });
+        }
+    }
+
+    fn control(&self, req: &str, c: Ctl) -> Result<()> {
+        let i = self.lock();
+        match (&i.session, &i.pairing) {
+            (Some(s), Some(p)) if p.request == req => {
+                s.ctl.send(c).map_err(|_| "Pairing already ended.".into())
+            }
+            _ => Err("That pairing request has ended.".into()),
+        }
+    }
+
+    /// Local control API. There is deliberately no way to accept from here.
+    pub fn call(self: &Arc<Self>, op: &str, a: &Value) -> Result<Value> {
+        let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
+        let b = || a["on"].as_bool().ok_or("Missing on.");
+        match op {
+            "status" => return serde_json::to_value(self.status()).map_err(|e| e.to_string()),
+            "sharing" | "receive" => {
+                let on = b()?;
+                let mut i = self.lock();
+                if op == "sharing" {
+                    i.set.sharing = on
+                } else {
+                    i.set.receive = on
+                }
+                self.save(&i.set)?;
+                if !on && (op == "sharing" || i.pairing.as_ref().is_some_and(|p| !p.outgoing)) {
+                    if let Some(x) = &i.session {
+                        let _ = x.ctl.send(Ctl::Cancel);
+                    }
+                }
+                drop(i);
+                self.apply();
+            }
+            "pair" => {
+                let caps: Vec<String> = serde_json::from_value(a["caps"].clone())
+                    .map_err(|_| "Choose what to share.")?;
+                return Ok(json!({ "request": self.pair(&s("target"), caps)? }));
+            }
+            "cancel" => self.control(&s("request"), Ctl::Cancel)?,
+            "decline" => self.control(&s("request"), Ctl::Decline)?,
+            "block" => self.control(&s("request"), Ctl::Block)?,
+            "pin" => {
+                let pin: String = s("pin").chars().filter(|c| !c.is_whitespace()).collect();
+                if pin.len() != 6 || !pin.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err("Enter the six-digit PIN.".into());
+                }
+                self.control(&s("request"), Ctl::Pin(pin))?;
+            }
+            "unblock" => {
+                let mut i = self.lock();
+                i.set.blocked.retain(|x| x.id != s("id"));
+                self.save(&i.set)?;
+                drop(i);
+                self.changed();
+            }
+            "unpair" => {
+                self.unpair(&s("host"))?;
+                self.apply();
+            }
+            "set" => {
+                self.set_feature(&s("host"), &s("feature"), &s("value"))?;
+                self.changed();
+            }
+            "ping" => {
+                let (h, l) = self.by_host(&s("host"))?;
+                return Ok(json!({ "reply": self.request(&h, &l, "ping", "", None)? }));
+            }
+            _ => return Err(format!("Unknown operation {op}.")),
+        }
+        Ok(json!({}))
+    }
+}
+
+pub fn relay_path() -> PathBuf {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let d = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| format!("/run/user/{uid}").into());
+    d.join("ammonite-link.sock")
+}
+
+/// Forced command for a restricted pairing key: joins stdin/stdout to the
+/// daemon, which accepts only that peer's authenticated channel.
+pub fn relay(peer: &str) -> Result<()> {
+    if !valid_id(peer) {
+        return Err("Invalid peer.".into());
+    }
+    let mut s = std::os::unix::net::UnixStream::connect(relay_path())
+        .map_err(|_| "Ammonite Link is not running.")?;
+    use std::io::Write;
+    s.write_all(&(peer.len() as u32).to_be_bytes())
+        .and_then(|_| s.write_all(peer.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    let mut up = s.try_clone().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut up);
+        let _ = up.shutdown(Shutdown::Write);
+    });
+    let mut out = std::io::stdout().lock();
+    let mut buf = [0u8; 16384];
+    loop {
+        match std::io::Read::read(&mut s, &mut buf) {
+            Ok(0) | Err(_) => return Ok(()),
+            Ok(n) => {
+                if out.write_all(&buf[..n]).and_then(|_| out.flush()).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "manager_tests.rs"]
+mod tests;

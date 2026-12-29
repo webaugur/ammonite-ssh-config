@@ -42,10 +42,17 @@ install -D -m 644 "data/$APP_ID.Daemon.service" "$D/usr/share/dbus-1/services/$A
 install -d "$D/usr/share/gnome-shell/extensions"
 cp -r "extension/$UUID" "$D/usr/share/gnome-shell/extensions/$UUID"
 glib-compile-schemas --strict "$D/usr/share/gnome-shell/extensions/$UUID/schemas"
+install -D -m 755 "$ROOT/target/release/ammonite-link-powerkey" "$D/usr/libexec/ammonite-link-powerkey"
+install -D -m 644 data/ammonite-link-powerkey.service "$D/usr/lib/systemd/system/ammonite-link-powerkey.service"
+install -m 644 data/ammonite-linkd-headless.service "$D/usr/lib/systemd/user/ammonite-linkd-headless.service"
+install -D -m 644 "data/$APP_ID.PowerKey.service" "$D/usr/share/dbus-1/system-services/$APP_ID.PowerKey.service"
+install -D -m 644 "data/$APP_ID.PowerKey.conf" "$D/usr/share/dbus-1/system.d/$APP_ID.PowerKey.conf"
+install -D -m 644 data/com.webaugur.ammonite-link.policy "$D/usr/share/polkit-1/actions/com.webaugur.ammonite-link.policy"
+install -D -m 644 data/headless.conf "$D/etc/ammonite-link/headless.conf"
 install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
 install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"
 install -D -m 644 data/ammonite-ssh.service "$D/etc/avahi/services/ammonite-ssh.service"
-echo /etc/avahi/services/ammonite-ssh.service > "$D/DEBIAN/conffiles"
+printf '%s\n' /etc/avahi/services/ammonite-ssh.service /etc/ammonite-link/headless.conf > "$D/DEBIAN/conffiles"
 install -m 644 README.md "$D/usr/share/doc/$PKG/README.md"
 install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
@@ -53,6 +60,7 @@ $PKG ($DEBVER) stable; urgency=medium
 
   * Rename ammonite-ssh-config to ammonite-link.
   * Add the unified host store, ammonite-linkd and local clipboard history.
+  * Add Avahi discovery, power-button pairing, clipboard sync and sharing controls.
   * Export hosts for doclog search.
   * Wake sleeping hosts and store MAC addresses in SSH config.
   * Fix crash when selecting or deselecting a host on the Hosts tab.
@@ -85,7 +93,7 @@ Version: $DEBVER
 Architecture: $ARCH
 Maintainer: David L Norris <dave@webaugur.com>
 Installed-Size: $SIZE
-Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse, avahi-daemon, pipewire-bin
+Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse, avahi-daemon, pipewire-bin, polkitd, dbus
 Recommends: freerdp3-sdl, gnome-remote-desktop, ammonite-doclog
 Provides: $OLD (= $DEBVER)
 Breaks: $OLD (<< $DEBVER)

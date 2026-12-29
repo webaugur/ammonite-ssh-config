@@ -266,6 +266,52 @@ impl Store {
         Ok(hosts[i].clone())
     }
 
+    /// Change a saved host in place under the store lock.
+    pub fn update_host(&self, id: &str, f: impl FnOnce(&mut Host) -> Result<()>) -> Result<Host> {
+        let _lock = self.lock()?;
+        let mut hosts = self.saved_hosts()?;
+        let h = hosts
+            .iter_mut()
+            .find(|h| h.stable_id() == id)
+            .ok_or("This host is no longer saved.")?;
+        f(h)?;
+        h.validate()?;
+        let out = h.clone();
+        self.write_hosts(&hosts)?;
+        Ok(out)
+    }
+
+    /// Replace the known_hosts entries for one alias owned by Ammonite Link.
+    pub fn set_link_host_key(&self, alias: &str, key: Option<&str>) -> Result<()> {
+        if !alias.starts_with("ammonite-link-") || !crate::link::valid_id(alias) {
+            return Err("Invalid host key alias.".into());
+        }
+        let _lock = self.lock()?;
+        let path = self.dir().join("known_hosts");
+        let before = if exists(&path) { read_regular(&path)?.to_vec() } else { Vec::new() };
+        let mut after = Vec::new();
+        for line in before.split_inclusive(|b| *b == b'\n') {
+            let first = line.split(|b| b.is_ascii_whitespace()).next().unwrap_or(b"");
+            if first != alias.as_bytes() {
+                after.extend_from_slice(line);
+            }
+        }
+        if let Some(k) = key {
+            let k = crate::public_key::parse_single(k, false)?;
+            if !after.is_empty() && !after.ends_with(b"\n") {
+                after.push(b'\n');
+            }
+            after.extend_from_slice(format!("{alias} {} {}\n", k.key_type, k.data).as_bytes());
+        }
+        if after == before {
+            return Ok(());
+        }
+        let t = self.temp_file(&after, 0o600)?;
+        t.persist(&path).map_err(|e| format!("Cannot save known_hosts: {}", e.error))?;
+        self.sync_dir();
+        Ok(())
+    }
+
     /// Every known host once, with other ~/.ssh/config names for the same
     /// endpoint collected as aliases.
     pub fn known_hosts_merged(&self) -> Result<Vec<Host>> {

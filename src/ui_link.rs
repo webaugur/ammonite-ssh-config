@@ -1,0 +1,561 @@
+//! Sharing controls on the Hosts page.
+use super::*;
+use crate::linkctl;
+use ammonite_ssh_config::hosts::Host;
+use ammonite_ssh_config::link::{cap_label, Audio, Pairing, Peer, Status, Transport, CAPS};
+use serde_json::{json, Value};
+
+pub(super) struct LinkUi {
+    pub status: RefCell<Option<Status>>,
+    bar: gtk::Box,
+    share: gtk::Switch,
+    receive: gtk::Switch,
+    blocked: gtk::Button,
+    by_address: gtk::Button,
+    note: gtk::Label,
+    syncing: Cell<bool>,
+    sub: RefCell<Option<gio::SignalSubscription>>,
+    shown_request: RefCell<String>,
+}
+
+fn spaced(c: &str) -> String {
+    if c.len() == 6 && c.is_ascii() {
+        format!("{} {}", &c[..3], &c[3..])
+    } else {
+        c.into()
+    }
+}
+
+fn switch_row(title: &str, note: &str, on: bool, enabled: bool) -> (gtk::Box, gtk::Switch) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    text.append(&text_label(title));
+    if !note.is_empty() {
+        let n = text_label(note);
+        n.add_css_class("dim-label");
+        n.add_css_class("caption");
+        text.append(&n);
+    }
+    let s = gtk::Switch::new();
+    s.set_active(on);
+    s.set_valign(gtk::Align::Center);
+    s.update_property(&[gtk::accessible::Property::Label(title)]);
+    row.append(&text);
+    row.append(&s);
+    row.set_sensitive(enabled);
+    (row, s)
+}
+
+fn labelled(label: &str, w: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    b.append(&gtk::Label::new(Some(label)));
+    w.set_valign(gtk::Align::Center);
+    b.append(w);
+    b
+}
+
+impl LinkUi {
+    pub fn new(page: &Page) -> Self {
+        let bar = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        let (share, receive) = (gtk::Switch::new(), gtk::Switch::new());
+        row.append(&labelled("Sharing", &share));
+        row.append(&labelled("Accept pairing requests", &receive));
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        row.append(&spacer);
+        let blocked = gtk::Button::with_label("Blocked…");
+        let by_address = gtk::Button::with_label("Pair by Address…");
+        row.append(&blocked);
+        row.append(&by_address);
+        bar.append(&row);
+        let note = single_label("");
+        note.add_css_class("dim-label");
+        note.add_css_class("caption");
+        bar.append(&note);
+        let clamp = adw::Clamp::builder().maximum_size(900).child(&bar).build();
+        clamp.set_margin_start(18);
+        clamp.set_margin_end(18);
+        clamp.set_margin_bottom(12);
+        page.root
+            .insert_child_after(&clamp, page.root.first_child().as_ref());
+        bar.set_visible(false);
+        Self {
+            status: RefCell::new(None),
+            bar,
+            share,
+            receive,
+            blocked,
+            by_address,
+            note,
+            syncing: Cell::new(false),
+            sub: RefCell::new(None),
+            shown_request: RefCell::new(String::new()),
+        }
+    }
+
+    pub fn peer_at(&self, address: &str, hosts: &[Host]) -> Option<Peer> {
+        self.unpaired(hosts)
+            .into_iter()
+            .find(|p| p.address == address)
+    }
+
+    pub fn unpaired(&self, hosts: &[Host]) -> Vec<Peer> {
+        let s = self.status.borrow();
+        let Some(s) = s.as_ref() else {
+            return Vec::new();
+        };
+        s.peers
+            .iter()
+            .filter(|p| {
+                !hosts
+                    .iter()
+                    .any(|h| h.link.as_ref().is_some_and(|l| l.peer_id == p.id))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+impl Ui {
+    fn link_call(self: &U, op: &str, args: Value) -> Option<Value> {
+        let r = linkctl::call(op, args);
+        self.sync_link();
+        r.map_err(|e| self.error("Ammonite Link", &e)).ok()
+    }
+
+    pub(super) fn start_link(self: &U) {
+        let l = &self.link_ui;
+        for (sw, op) in [(&l.share, "sharing"), (&l.receive, "receive")] {
+            let ui = self.clone();
+            sw.connect_active_notify(move |s| {
+                if !ui.link_ui.syncing.get() {
+                    ui.link_call(op, json!({"on": s.is_active()}));
+                }
+            });
+        }
+        let ui = self.clone();
+        l.blocked.connect_clicked(move |_| ui.blocked_dialog());
+        let ui = self.clone();
+        l.by_address.connect_clicked(move |_| ui.pair_dialog(None));
+        if let Ok(c) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+            let ui = self.clone();
+            let sub = c.subscribe_to_signal(
+                Some(linkctl::NAME),
+                Some(linkctl::LINK),
+                Some("Changed"),
+                Some(linkctl::PATH),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |_| ui.sync_link(),
+            );
+            *l.sub.borrow_mut() = Some(sub);
+        }
+        self.sync_link();
+    }
+
+    pub(super) fn sync_link(self: &U) {
+        let l = &self.link_ui;
+        let new = linkctl::status().ok();
+        let old = l.status.replace(new.clone());
+        l.bar.set_visible(new.is_some());
+        let Some(s) = new else { return };
+        l.syncing.set(true);
+        l.share.set_active(s.sharing);
+        l.receive.set_active(s.receive);
+        l.syncing.set(false);
+        l.receive.set_sensitive(s.sharing);
+        l.by_address.set_sensitive(s.sharing);
+        l.blocked.set_visible(!s.blocked.is_empty());
+        let note = if !s.error.is_empty() {
+            s.error.clone()
+        } else if !s.sharing {
+            "Sharing is off. This computer is hidden from the network.".into()
+        } else if s.announced {
+            format!("Visible on the local network as {}.", s.name)
+        } else if !s.listening {
+            "Not visible: pairing requests are off and no host is paired.".into()
+        } else {
+            "Sharing is on.".into()
+        };
+        l.note.set_text(&note);
+        let saved = self.store.all_saved_hosts().unwrap_or_default();
+        let stale = {
+            let shown = self.hosts_ui.hosts.borrow();
+            saved.iter().any(|h| !shown.contains(h))
+        };
+        if stale || old.as_ref().map(|o| &o.peers) != Some(&s.peers) {
+            self.refresh_hosts();
+        }
+        if let Some(p) = s.pairing {
+            if p.active() && !p.outgoing && *l.shown_request.borrow() != p.request {
+                self.pairing_dialog(&p.request);
+            }
+        }
+    }
+
+    pub(super) fn pair_button(self: &U, p: Peer) -> gtk::Button {
+        let b = gtk::Button::with_label("Pair…");
+        b.set_valign(gtk::Align::Center);
+        b.add_css_class("suggested-action");
+        let ui = self.clone();
+        b.connect_clicked(move |_| ui.pair_dialog(Some(p.clone())));
+        b
+    }
+
+    pub(super) fn peer_row(self: &U, p: Peer) -> gtk::ListBoxRow {
+        let (row, outer) = detail_row(
+            &p.name,
+            &[
+                format!("{} · {}", p.host, p.address),
+                "Ammonite Link · Not paired".into(),
+            ],
+            "computer-symbolic",
+        );
+        outer.append(&self.pair_button(p));
+        row
+    }
+
+    fn pair_dialog(self: &U, peer: Option<Peer>) {
+        let title = peer.as_ref().map_or("Pair by Address".to_string(), |p| {
+            format!("Pair with {}", p.name)
+        });
+        let f = Form::new(&title, "Pair");
+        let addr = peer.is_none().then(|| f.entry("IPv4 Address", ""));
+        f.body.append(&text_label("Choose what to share. Someone at the other computer must press its power button to accept."));
+        let avail = self
+            .link_ui
+            .status
+            .borrow()
+            .as_ref()
+            .map(|s| s.available.clone())
+            .unwrap_or_default();
+        let mut checks = Vec::new();
+        for c in CAPS {
+            let ok = avail.iter().any(|a| a == c)
+                && peer.as_ref().is_none_or(|p| p.caps.iter().any(|x| x == c));
+            let label = if ok {
+                cap_label(c).to_string()
+            } else {
+                format!("{} (coming soon)", cap_label(c))
+            };
+            let cb = gtk::CheckButton::with_label(&label);
+            cb.set_active(ok);
+            cb.set_sensitive(ok);
+            f.body.append(&cb);
+            checks.push((c, cb));
+        }
+        let (ui, ff) = (self.clone(), f.clone());
+        f.submit.connect_clicked(move |_| {
+            let target = match (&peer, &addr) {
+                (Some(p), _) => p.id.clone(),
+                (_, Some(e)) => e.text().trim().to_string(),
+                _ => return,
+            };
+            let caps: Vec<&str> = checks
+                .iter()
+                .filter(|(_, c)| c.is_active())
+                .map(|(n, _)| *n)
+                .collect();
+            match linkctl::call("pair", json!({"target": target, "caps": caps})) {
+                Ok(v) => {
+                    ff.dialog.close();
+                    ui.pairing_dialog(v["request"].as_str().unwrap_or(""));
+                }
+                Err(e) => ff.show_error(&e),
+            }
+        });
+        f.dialog.present(Some(&self.window));
+    }
+
+    fn pairing_dialog(self: &U, request: &str) {
+        *self.link_ui.shown_request.borrow_mut() = request.to_string();
+        let f = Form::new("Pairing", "Confirm PIN");
+        f.submit.set_visible(false);
+        let head = text_label("");
+        head.add_css_class("title-2");
+        head.set_xalign(0.5);
+        let code = text_label("");
+        code.add_css_class("title-1");
+        code.set_xalign(0.5);
+        code.set_selectable(true);
+        let body = text_label("");
+        body.set_xalign(0.5);
+        body.set_justify(gtk::Justification::Center);
+        let pin = gtk::Entry::new();
+        pin.set_placeholder_text(Some("Six-digit PIN"));
+        pin.set_activates_default(true);
+        pin.set_visible(false);
+        let block = gtk::Button::with_label("Block This Device");
+        block.set_visible(false);
+        for w in [
+            head.upcast_ref::<gtk::Widget>(),
+            code.upcast_ref(),
+            body.upcast_ref(),
+            pin.upcast_ref(),
+            block.upcast_ref(),
+        ] {
+            f.body.append(w);
+        }
+        let req = request.to_string();
+        let done = Rc::new(Cell::new(false));
+        {
+            let (ff, req, pin) = (f.clone(), req.clone(), pin.clone());
+            f.submit.connect_clicked(move |b| {
+                match linkctl::call("pin", json!({"request": req, "pin": pin.text().as_str()})) {
+                    Ok(_) => b.set_sensitive(false),
+                    Err(e) => ff.show_error(&e),
+                }
+            });
+        }
+        {
+            let req = req.clone();
+            block.connect_clicked(move |_| {
+                let _ = linkctl::call("block", json!({"request": req}));
+            });
+        }
+        {
+            let (req, done) = (req.clone(), done.clone());
+            f.dialog.connect_closed(move |_| {
+                if !done.replace(true) {
+                    let _ = linkctl::call("cancel", json!({"request": req}));
+                }
+            });
+        }
+        let (ui, ff) = (self.clone(), f.clone());
+        let last: RefCell<Option<Pairing>> = RefCell::new(None);
+        let render = move || -> bool {
+            let p = linkctl::status()
+                .ok()
+                .and_then(|s| s.pairing)
+                .filter(|p| p.request == req);
+            let Some(p) = p else {
+                done.set(true);
+                ff.dialog.force_close();
+                return false;
+            };
+            if last.borrow().as_ref() == Some(&p) {
+                return true;
+            }
+            *last.borrow_mut() = Some(p.clone());
+            if !p.active() {
+                done.set(true);
+                ui.refresh_hosts();
+                if p.state == "paired" || (!p.outgoing && p.state != "failed") {
+                    ff.dialog.force_close();
+                    ui.toast(&p.message);
+                } else {
+                    head.set_text("Not paired");
+                    code.set_visible(false);
+                    pin.set_visible(false);
+                    block.set_visible(false);
+                    ff.submit.set_visible(false);
+                    ff.cancel.set_label("Close");
+                    body.set_text(&p.message);
+                }
+                return false;
+            }
+            if p.state == "connecting" {
+                head.set_text(&format!("Contacting {}…", p.peer_name));
+            } else if !p.outgoing {
+                head.set_text("Pairing request");
+                code.set_text(&spaced(if p.method == "pin" { &p.pin } else { &p.code }));
+                body.set_text(&p.body);
+                ff.cancel.set_label("Decline");
+                block.set_visible(true);
+            } else if p.method == "pin" {
+                head.set_text(&format!("Enter the PIN shown on {}", p.peer_name));
+                body.set_text(&format!("{} has no usable power button. Type the PIN from its screen within {} seconds.", p.peer_name, p.seconds));
+                pin.set_visible(true);
+                ff.submit.set_visible(true);
+                pin.grab_focus();
+            } else {
+                head.set_text(&format!("Confirm on {}", p.peer_name));
+                code.set_text(&spaced(&p.code));
+                body.set_text(&format!(
+                    "Check that {} shows this code, then press its power button within {} seconds.",
+                    p.peer_name, p.seconds
+                ));
+            }
+            true
+        };
+        if render() {
+            f.dialog.present(Some(&self.window));
+            let d = f.dialog.clone();
+            glib::timeout_add_local(Duration::from_millis(300), move || {
+                if d.parent().is_some() && render() {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+    }
+
+    fn blocked_dialog(self: &U) {
+        let f = Form::new("Blocked Devices", "Done");
+        f.cancel.set_visible(false);
+        let list = self
+            .link_ui
+            .status
+            .borrow()
+            .as_ref()
+            .map(|s| s.blocked.clone())
+            .unwrap_or_default();
+        for b in list {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let l = text_label(&format!("{} ({})", b.name, b.address));
+            l.set_hexpand(true);
+            let btn = gtk::Button::with_label("Unblock");
+            row.append(&l);
+            row.append(&btn);
+            let (ui, r) = (self.clone(), row.clone());
+            btn.connect_clicked(move |_| {
+                if ui.link_call("unblock", json!({"id": b.id})).is_some() {
+                    r.set_visible(false);
+                }
+            });
+            f.body.append(&row);
+        }
+        let d = f.dialog.clone();
+        f.submit.connect_clicked(move |_| {
+            d.close();
+        });
+        f.dialog.present(Some(&self.window));
+    }
+
+    pub(super) fn manage_button(self: &U, h: &Host) -> gtk::Button {
+        let b = gtk::Button::with_label("Sharing…");
+        b.set_valign(gtk::Align::Center);
+        let (ui, id) = (self.clone(), h.stable_id());
+        b.connect_clicked(move |_| ui.manage_dialog(&id));
+        b
+    }
+
+    pub(super) fn manage_dialog(self: &U, id: &str) {
+        let Ok(Some(h)) = self.store.find_host(id) else {
+            return;
+        };
+        let Some(l) = h.link.clone() else { return };
+        let f = Form::new(&h.name, "Done");
+        f.cancel.set_visible(false);
+        let fp: String = l.fingerprint.chars().take(32).collect();
+        let info = text_label(&format!("{}\nFingerprint {fp}", h.endpoint()));
+        info.add_css_class("dim-label");
+        f.body.append(&info);
+        let avail = self
+            .link_ui
+            .status
+            .borrow()
+            .as_ref()
+            .map(|s| s.available.clone())
+            .unwrap_or_default();
+        let id = id.to_string();
+        let wire = |s: &gtk::Switch, feature: &'static str| {
+            let (ui, id) = (self.clone(), id.clone());
+            s.connect_active_notify(move |s| {
+                let v = if s.is_active() { "on" } else { "off" };
+                ui.link_call("set", json!({"host": id, "feature": feature, "value": v}));
+            });
+        };
+        for c in CAPS {
+            let on = match c {
+                "input" => l.sharing.input,
+                "clipboard" => l.sharing.clipboard,
+                "audio" => l.sharing.audio != Audio::Off,
+                "screen" => l.sharing.screen,
+                _ => l.sharing.remote_workspace,
+            };
+            let ready = avail.iter().any(|a| a == c);
+            let granted = l.granted.iter().any(|g| g == c);
+            let note = if !ready {
+                "Coming soon"
+            } else if !granted {
+                "Not approved when pairing"
+            } else {
+                ""
+            };
+            let (row, s) = switch_row(cap_label(c), note, on, ready && granted);
+            wire(&s, c);
+            f.body.append(&row);
+        }
+        let t = match l.transport {
+            Transport::Auto => "Automatic",
+            Transport::Direct => "Direct",
+            Transport::Ssh => "SSH",
+        };
+        let (row, _) = switch_row(
+            "Transport",
+            &format!("{t} · Choosing SSH is coming soon"),
+            false,
+            false,
+        );
+        f.body.append(&row);
+        f.body
+            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        let (row, ssh) = switch_row(
+            "Allow SSH shell access",
+            &format!(
+                "Lets {} sign in to your account on this computer with a full shell.",
+                h.name
+            ),
+            l.ssh_shell_access,
+            true,
+        );
+        f.body.append(&row);
+        {
+            let (ui, id, name) = (self.clone(), id.clone(), h.name.clone());
+            let busy = Rc::new(Cell::new(false));
+            ssh.connect_active_notify(move |s| {
+                if busy.get() {
+                    return;
+                }
+                let set = {
+                    let (ui, id) = (ui.clone(), id.clone());
+                    move |v: &str| {
+                        ui.link_call("set", json!({"host": id, "feature": "ssh", "value": v}));
+                    }
+                };
+                if !s.is_active() {
+                    set("off");
+                    return;
+                }
+                busy.set(true);
+                s.set_active(false);
+                busy.set(false);
+                let (s, busy) = (s.clone(), busy.clone());
+                ui.confirm(
+                    &format!("Allow {name} full shell access?"),
+                    "Anyone using that computer will be able to run commands as you on this one.",
+                    "Allow",
+                    move |_| {
+                        busy.set(true);
+                        s.set_active(true);
+                        busy.set(false);
+                        set("on");
+                    },
+                );
+            });
+        }
+        let unpair = gtk::Button::with_label("Unpair…");
+        unpair.add_css_class("destructive-action");
+        f.body.append(&unpair);
+        let (ui, d) = (self.clone(), f.dialog.clone());
+        unpair.connect_clicked(move |_| {
+            let (id, d) = (id.clone(), d.clone());
+            ui.confirm(&format!("Unpair “{}”?", h.name), "This deletes the pairing keys and removes this host's access to your account. The host stays in the list.", "Unpair", move |ui| {
+                if ui.link_call("unpair", json!({"host": id})).is_some() {
+                    d.close();
+                    ui.refresh_hosts();
+                }
+            });
+        });
+        let d = f.dialog.clone();
+        f.submit.connect_clicked(move |_| {
+            d.close();
+        });
+        f.dialog.present(Some(&self.window));
+    }
+}

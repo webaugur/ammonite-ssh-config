@@ -1,17 +1,24 @@
 use ammonite_linkd::clipboard::{self, Added, History, Limits};
-use ammonite_linkd::{fsutil, search, Result};
+use ammonite_linkd::confirm::{Confirmer, Helper};
+use ammonite_linkd::manager::{self, Event, Manager};
+use ammonite_linkd::{crypto, fsutil, notify, search, Result};
+use ammonite_ssh_config::link::Pairing;
 use ammonite_ssh_config::store::Store;
 use gio::glib::{self, Variant};
 use gio::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 const NAME: &str = "com.webaugur.AmmoniteLink.Daemon";
 const PATH: &str = "/com/webaugur/AmmoniteLink/Daemon";
 const DAEMON: &str = "com.webaugur.AmmoniteLink.Daemon1";
 const CLIP: &str = "com.webaugur.AmmoniteLink.Clipboard1";
+const LINK: &str = "com.webaugur.AmmoniteLink.Link1";
+/// Marker the extension adds for the primary selection, which is never synced.
+const PRIMARY: &str = "application/x-ammonite-link-primary";
 
 const XML: &str = r#"<node>
 <interface name="com.webaugur.AmmoniteLink.Daemon1">
@@ -19,6 +26,13 @@ const XML: &str = r#"<node>
   <method name="ListHosts"><arg type="s" direction="out"/></method>
   <method name="RefreshHosts"/>
   <signal name="HostsChanged"/>
+</interface>
+<interface name="com.webaugur.AmmoniteLink.Link1">
+  <method name="Call"><arg name="op" type="s" direction="in"/><arg name="args" type="s" direction="in"/><arg name="result" type="s" direction="out"/></method>
+  <method name="AttachNotifier"><arg name="on" type="b" direction="in"/></method>
+  <signal name="Changed"/>
+  <signal name="Prompt"><arg type="s"/></signal>
+  <signal name="PromptDone"><arg type="s"/></signal>
 </interface>
 <interface name="com.webaugur.AmmoniteLink.Clipboard1">
   <method name="Add"><arg name="mime" type="s" direction="in"/><arg name="data" type="ay" direction="in"/><arg name="offered" type="as" direction="in"/><arg name="id" type="s" direction="out"/><arg name="skipped" type="s" direction="out"/></method>
@@ -29,6 +43,7 @@ const XML: &str = r#"<node>
   <method name="Clear"/>
   <method name="SetPaused"><arg name="paused" type="b" direction="in"/></method>
   <signal name="Changed"/>
+  <signal name="Received"><arg type="s"/></signal>
 </interface>
 </node>"#;
 
@@ -36,6 +51,31 @@ struct State {
     store: Store,
     dir: PathBuf,
     history: RefCell<History>,
+    link: Arc<Manager>,
+    notifier: RefCell<Option<String>>,
+    /// Hash of the last item received from a peer, so it is not sent on.
+    echoed: RefCell<Option<[u8; 32]>>,
+}
+
+#[derive(Default)]
+struct Shown {
+    attached: bool,
+    fallback: Option<(u32, String)>,
+}
+
+fn signal(c: &gio::DBusConnection, iface: &str, sig: &str, arg: &str) {
+    let _ = c.emit_signal(None, PATH, iface, sig, Some(&(arg,).to_variant()));
+}
+
+fn prompt(c: &gio::DBusConnection, shown: &Mutex<Shown>, p: &Pairing) {
+    let mut s = shown.lock().unwrap();
+    if s.attached {
+        if let Ok(j) = json(p) {
+            signal(c, LINK, "Prompt", &j);
+        }
+    } else if let Some(id) = notify::show(c, &p.title, &p.body, p.seconds) {
+        s.fallback = Some((id, p.request.clone()));
+    }
 }
 
 fn json<T: serde::Serialize>(v: &T) -> Result<String> {
@@ -58,6 +98,18 @@ impl State {
             emit(c, DAEMON, "HostsChanged");
         }
         Ok(())
+    }
+
+    fn received(&self, c: &gio::DBusConnection, mime: &str, data: &[u8]) {
+        let r = self
+            .history
+            .borrow_mut()
+            .add(mime, data, &[], clipboard::now());
+        if let Ok(Added::Stored(id)) = r {
+            *self.echoed.borrow_mut() = Some(crypto::hash("clip", &[data]));
+            emit(c, CLIP, "Changed");
+            signal(c, CLIP, "Received", &id);
+        }
     }
 
     fn call(&self, c: &gio::DBusConnection, method: &str, p: &Variant) -> Result<Option<Variant>> {
@@ -91,13 +143,20 @@ impl State {
             "Add" => {
                 let v = p.child_value(1);
                 let data = v.fixed_array::<u8>().map_err(|e| e.to_string())?;
-                match h.add(
-                    &arg::<String>(p, 0)?,
-                    data,
-                    &arg::<Vec<String>>(p, 2)?,
-                    clipboard::now(),
-                )? {
-                    Added::Stored(id) => out = Some((id, "").to_variant()),
+                let mut offered = arg::<Vec<String>>(p, 2)?;
+                let primary = offered.iter().any(|o| o == PRIMARY);
+                offered.retain(|o| o != PRIMARY);
+                match h.add(&arg::<String>(p, 0)?, data, &offered, clipboard::now())? {
+                    Added::Stored(id) => {
+                        let echo =
+                            self.echoed.borrow_mut().take() == Some(crypto::hash("clip", &[data]));
+                        if !echo && !primary {
+                            if let Ok((mime, _)) = h.get(&id) {
+                                self.link.send_clip(&mime, data);
+                            }
+                        }
+                        out = Some((id, "").to_variant())
+                    }
                     Added::Skipped(why) => return Ok(Some(("", why).to_variant())),
                 }
             }
@@ -112,26 +171,56 @@ impl State {
     }
 }
 
+type Local = (
+    Rc<State>,
+    gio::DBusConnection,
+    mpsc::Receiver<(String, Vec<u8>)>,
+);
+thread_local! {
+    static STATE: RefCell<Option<Local>> = const { RefCell::new(None) };
+}
+
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let store = match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [] => Store::default_store()?,
-        ["--ssh-dir", d] => Store::new(*d),
-        ["--version"] => {
-            println!("ammonite-linkd {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+    let mut store = None;
+    let mut system_bus: Option<String> = None;
+    let mut test_port: Option<u16> = None;
+    let mut name: Option<String> = None;
+    let mut window = 30u32;
+    let mut it = args.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        match a {
+            "--version" => {
+                println!("ammonite-linkd {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Usage: ammonite-linkd [--ssh-dir DIRECTORY]\n\nAmmonite Link user daemon."
+                );
+                return Ok(());
+            }
+            _ => {}
         }
-        ["-h" | "--help"] => {
-            println!("Usage: ammonite-linkd [--ssh-dir DIRECTORY]\n\nAmmonite Link user daemon.");
-            return Ok(());
+        let v = it.next().ok_or("Unknown arguments. Try --help.")?;
+        match a {
+            "--ssh-dir" => store = Some(Store::new(v)),
+            "--ssh-relay" => return manager::relay(v),
+            // Test options: a private bus and loopback networking.
+            "--test-bus" => system_bus = Some(v.into()),
+            "--test-port" => test_port = Some(v.parse().map_err(|_| "Bad port.")?),
+            "--test-name" => name = Some(v.into()),
+            "--test-window" => window = v.parse::<u32>().map_err(|_| "Bad window.")?.clamp(3, 30),
+            _ => return Err("Unknown arguments. Try --help.".into()),
         }
-        _ => return Err("Unknown arguments. Try --help.".into()),
+    }
+    let store = match store {
+        Some(s) => s,
+        None => Store::default_store()?,
     };
+    let testing = system_bus.is_some() || test_port.is_some();
+    // Inside the GUI test sandbox never reach the real Avahi or helper.
+    let offline = !testing && std::env::var_os("SANDBOX_GUI_DIR").is_some();
     let e = |e: glib::Error| e.to_string();
     let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).map_err(e)?;
     // Claim the name before touching history so two daemons never share it.
@@ -154,11 +243,86 @@ fn run() -> Result<()> {
     let dir = fsutil::data_dir()?;
     fsutil::private_dir(&dir)?;
     let history = History::open(&dir.join("clipboard"), Limits::default())?;
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let bus_addr = if testing {
+        system_bus
+    } else if offline {
+        None
+    } else {
+        gio::dbus_address_get_for_bus_sync(gio::BusType::System, gio::Cancellable::NONE)
+            .ok()
+            .map(|s| s.to_string())
+    };
+    let confirmer: Option<Arc<dyn Confirmer>> = bus_addr
+        .as_deref()
+        .and_then(|a| Helper::new(a).ok())
+        .map(|h| Arc::new(h) as Arc<dyn Confirmer>);
+    let shown: Arc<Mutex<Shown>> = Arc::default();
+    let (tx, rx) = mpsc::channel::<(String, Vec<u8>)>();
+    let tx = Mutex::new(tx);
+    let (c2, s2) = (conn.clone(), shown.clone());
+    let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    let link = Manager::new(
+        manager::Config {
+            store: store.clone(),
+            data: dir.clone(),
+            name: name.clone().unwrap_or_else(|| host.clone()),
+            host: name.unwrap_or(host),
+            bind: match test_port {
+                Some(p) => ([127, 0, 0, 1], p).into(),
+                None if testing => ([127, 0, 0, 1], 0).into(),
+                None => ([0, 0, 0, 0], ammonite_ssh_config::link::DEFAULT_PORT).into(),
+            },
+            loopback: testing,
+            avahi: bus_addr,
+            confirmer,
+            window: if testing { window } else { 30 },
+            default_on: !offline
+                && !manager::is_live(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default()),
+            relay: Some(manager::relay_path()),
+            lan_mouse_cert: Some(cfg_home.join("lan-mouse/lan-mouse.pem")),
+            host_key: "/etc/ssh/ssh_host_ed25519_key.pub".into(),
+        },
+        move |e| match e {
+            Event::Changed => emit(&c2, LINK, "Changed"),
+            Event::Prompt(p) => prompt(&c2, &s2, &p),
+            Event::PromptDone(r) => {
+                signal(&c2, LINK, "PromptDone", &r);
+                let f = s2.lock().unwrap().fallback.take();
+                if let Some((id, _)) = f {
+                    notify::close(&c2, id);
+                }
+            }
+            Event::Clip(m, d) => {
+                let _ = tx.lock().unwrap().send((m, d));
+                glib::idle_add_once(|| {
+                    STATE.with(|s| {
+                        if let Some((s, c, rx)) = s.borrow().as_ref() {
+                            while let Ok((m, d)) = rx.try_recv() {
+                                s.received(c, &m, &d);
+                            }
+                        }
+                    });
+                });
+            }
+        },
+    );
     let state = Rc::new(State {
         store,
         dir,
         history: RefCell::new(history),
+        link,
+        notifier: RefCell::new(None),
+        echoed: RefCell::new(None),
     });
+    STATE.with(|s| *s.borrow_mut() = Some((state.clone(), conn.clone(), rx)));
     if let Err(err) = state.refresh(&conn) {
         eprintln!("Cannot export hosts: {err}");
     }
@@ -177,6 +341,72 @@ fn run() -> Result<()> {
             .build()
             .map_err(e)?;
     }
+
+    {
+        let info = node.lookup_interface(LINK).ok_or("Missing interface.")?;
+        let (s, sh) = (state.clone(), shown.clone());
+        conn.register_object(PATH, &info)
+            .method_call(move |_, sender, _, _, method, p, inv| {
+                let r = (|| -> Result<Option<Variant>> {
+                    if method == "AttachNotifier" {
+                        let on: bool = arg(&p, 0)?;
+                        *s.notifier.borrow_mut() = if on { sender.map(String::from) } else { None };
+                        sh.lock().unwrap().attached = on;
+                        return Ok(None);
+                    }
+                    let a: serde_json::Value =
+                        serde_json::from_str(&arg::<String>(&p, 1)?).map_err(|e| e.to_string())?;
+                    let out = s.link.call(&arg::<String>(&p, 0)?, &a)?;
+                    Ok(Some((out.to_string(),).to_variant()))
+                })();
+                match r {
+                    Ok(v) => inv.return_value(v.as_ref()),
+                    Err(err) => inv.return_dbus_error("com.webaugur.AmmoniteLink.Error", &err),
+                }
+            })
+            .build()
+            .map_err(e)?;
+    }
+    let _gone = {
+        let (s, sh) = (state.clone(), shown.clone());
+        conn.subscribe_to_signal(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |sig| {
+                if let Some((n, _, new)) = sig.parameters.get::<(String, String, String)>() {
+                    if new.is_empty() && s.notifier.borrow().as_deref() == Some(n.as_str()) {
+                        *s.notifier.borrow_mut() = None;
+                        sh.lock().unwrap().attached = false;
+                    }
+                }
+            },
+        )
+    };
+    let _acted = {
+        let (s, sh) = (state.clone(), shown.clone());
+        conn.subscribe_to_signal(
+            Some(notify::NAME),
+            Some(notify::NAME),
+            Some("ActionInvoked"),
+            Some(notify::PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |sig| {
+                if let Some((id, act)) = sig.parameters.get::<(u32, String)>() {
+                    let f = sh.lock().unwrap().fallback.clone();
+                    if let Some((fid, req)) = f {
+                        if fid == id && (act == "decline" || act == "block") {
+                            let _ = s.link.call(&act, &serde_json::json!({ "request": req }));
+                        }
+                    }
+                }
+            },
+        )
+    };
 
     let pending = Rc::new(Cell::new(false));
     let monitor = gio::File::for_path(state.store.dir())

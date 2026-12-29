@@ -1,6 +1,6 @@
 [workspace]
-members = ["daemon"]
-default-members = [".", "daemon"]
+members = ["daemon", "helper"]
+default-members = [".", "daemon", "helper"]
 resolver = "2"
 
 [package]

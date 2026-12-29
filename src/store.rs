@@ -77,6 +77,7 @@ fn reserved(name: &str) -> bool {
             | crate::hosts::HOSTS_FILE
             | crate::hosts::HOSTS_BACKUP
             | BACKUP_DIR
+            | "ammonite-link"
     )
 }
 
