@@ -75,3 +75,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#123, #124, #115, #125): Published Chain Link ammonite-link 0.5.4-1 and transitional ammonite-ssh-config 0.5.4-1 (source f765f97, gh-pages bc15477ea). Offline systemd verification reproduced the old cycle; fixed units passed without a cycle. 76 workspace tests passed in sandbox-gui. 178 debs, all 176 earlier ones kept; signatures good. Two pushes failed with HTTP 401; one-time http.postBuffer=16777216 succeeded.
 
 - 2027-01-02 (Indiana, webaugur/ammonite#126): 0.5.5-1. Added Ptyxis profiles for paired machines using GSettings. Ownership is recorded in the daemon's ptyxis-profiles.json; existing user profiles and the default profile are preserved. Ptyxis 50.1 listens for profile-uuids changes, so profiles update live.
+
+- 2027-01-02 (Indiana, webaugur/ammonite#126): Prefixed managed Ptyxis profile labels with 🔗 and a space, as David requested. Ownership remains based only on stored UUIDs.

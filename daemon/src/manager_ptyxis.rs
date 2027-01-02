@@ -356,7 +356,7 @@ impl Manager {
                 .or_else(|| aliases.iter().find(|a| a.eq_ignore_ascii_case(&label)))
                 .unwrap_or(&aliases[0]);
             out.entry(l.peer_id.clone()).or_insert(Desired {
-                label,
+                label: format!("🔗 {label}"),
                 command: format!("ssh {alias}"),
             });
         }
@@ -452,7 +452,7 @@ impl Manager {
             .unwrap();
         let uuid = state.owned[peer].clone();
         assert_eq!(p.list(), vec!["user1".to_string(), uuid.clone()]);
-        assert_eq!(p.profile(&uuid).string("label").as_str(), "Thumper");
+        assert_eq!(p.profile(&uuid).string("label").as_str(), "🔗 Thumper");
         assert_eq!(
             p.profile(&uuid).string("custom-command").as_str(),
             format!("ssh ammonite-link-{peer}")
@@ -502,6 +502,9 @@ mod tests {
         let user1 = p.profile("user1");
         let user2 = p.profile("user2");
         user1.set_string("label", "1").unwrap();
+        p.profile("user3")
+            .set_string("label", "🔗 Thumper")
+            .unwrap();
         user2.set_string("label", "2").unwrap();
         user2.set_string("palette", "UNIX Solaris").unwrap();
         p.root.set_string("default-profile-uuid", "user2").unwrap();
@@ -510,14 +513,14 @@ mod tests {
         desired.insert(
             "peer-a".into(),
             Desired {
-                label: "Thumper".into(),
+                label: "🔗 Thumper".into(),
                 command: "ssh ammonite-link-peer-a".into(),
             },
         );
         desired.insert(
             "peer-b".into(),
             Desired {
-                label: "Tower".into(),
+                label: "🔗 Tower".into(),
                 command: "ssh ammonite-link-peer-b".into(),
             },
         );
@@ -534,7 +537,7 @@ mod tests {
             p.list(),
             vec!["user1".to_string(), "user2".into(), a.clone(), b.clone()]
         );
-        assert_eq!(p.profile(&a).string("label").as_str(), "Thumper");
+        assert_eq!(p.profile(&a).string("label").as_str(), "🔗 Thumper");
         assert_eq!(
             p.profile(&a).string("custom-command").as_str(),
             "ssh ammonite-link-peer-a"
@@ -553,7 +556,7 @@ mod tests {
         p.set_list(&reordered).unwrap();
         state = load(&path).unwrap();
 
-        desired.get_mut("peer-b").unwrap().label = "Tower5810".into();
+        desired.get_mut("peer-b").unwrap().label = "🔗 Tower5810".into();
         desired.remove("peer-a");
         reconcile(&p, &path, &mut state, &desired).unwrap();
         assert_eq!(
@@ -565,7 +568,7 @@ mod tests {
                 "user3".into()
             ]
         );
-        assert_eq!(p.profile(&b).string("label").as_str(), "Tower5810");
+        assert_eq!(p.profile(&b).string("label").as_str(), "🔗 Tower5810");
         assert!(p.profile(&a).user_value("label").is_none());
 
         let before = p.list();
@@ -593,6 +596,7 @@ mod tests {
         );
 
         assert_eq!(user1.string("label").as_str(), "1");
+        assert_eq!(p.profile("user3").string("label").as_str(), "🔗 Thumper");
         assert_eq!(user2.string("label").as_str(), "2");
         assert_eq!(user2.string("palette").as_str(), "UNIX Solaris");
         assert!(!user2.boolean("use-custom-command"));

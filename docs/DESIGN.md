@@ -756,7 +756,7 @@ Power-button pairing prompts use the `chain-link-power-prompt` CSS class, which 
 
 ## Terminal profiles (Ptyxis)
 
-The user daemon maintains one Ptyxis profile for each paired machine that has a managed SSH config block and a Chain Link SSH user certificate. The profile is labeled with the machine name and runs `ssh ammonite-link-<peer-id>`, which uses that machine's managed SSH entry. Enabling, disabling, pairing and removing hosts are reflected within about three seconds.
+The user daemon maintains one Ptyxis profile for each paired machine that has a managed SSH config block and a Chain Link SSH user certificate. The profile is labeled with 🔗, a space, and the machine name, for example **🔗 Thumper**, and runs `ssh ammonite-link-<peer-id>`, which uses that machine's managed SSH entry. Enabling, disabling, pairing and removing hosts are reflected within about three seconds.
 
 Ptyxis stores profile identifiers in `org.gnome.Ptyxis` `profile-uuids`; each profile uses the relocatable `org.gnome.Ptyxis.Profile` schema at `/org/gnome/Ptyxis/Profiles/<uuid>/`. Chain Link records the identifiers it owns in `~/.local/share/ammonite-link/ptyxis-profiles.json` (under `XDG_DATA_HOME`). It appends new identifiers and changes or removes only recorded ones. User profiles keep their relative order, and `default-profile-uuid` is never written. New profiles initially copy appearance settings from the default profile. Chain Link waits until Ptyxis has created its first local profile before adding remote profiles, so a remote machine does not become the default.
 

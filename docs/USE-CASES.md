@@ -550,7 +550,7 @@ key. `from=` limits where the key can be used from and is the easy option.
 ### 16. Open a Terminal tab for a paired computer
 
 - Pair with Thumper from Tower.
-- In Terminal (Ptyxis), open the **new tab** dropdown and choose **Thumper**. The new tab runs SSH using Thumper's managed Chain Link SSH entry.
+- In Terminal (Ptyxis), open the **new tab** dropdown and choose **🔗 Thumper**. The new tab runs SSH using Thumper's managed Chain Link SSH entry.
 - Entries for **1**, **2**, and other profiles created by the user remain unchanged, as does the default profile.
 - Unpairing or removing Thumper removes its Chain Link profile.
 - To remove all Chain Link profiles from the dropdown, run `ammonite-link ctl ptyxis off`. Run `ammonite-link ctl ptyxis on` to restore them.
