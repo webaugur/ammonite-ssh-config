@@ -407,6 +407,12 @@ fn run() -> Result<()> {
         echoed: RefCell::new(None),
     });
     STATE.with(|s| *s.borrow_mut() = Some((state.clone(), conn.clone(), rx)));
+    // Test daemons may use Ptyxis settings only with the isolated memory backend.
+    if (!testing && !offline)
+        || std::env::var("GSETTINGS_BACKEND").as_deref() == Ok("memory")
+    {
+        state.link.start_ptyxis();
+    }
     if let Err(err) = state.refresh(&conn) {
         eprintln!("Cannot export hosts: {err}");
     }

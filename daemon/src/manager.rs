@@ -102,6 +102,7 @@ pub struct Manager {
     sending: Mutex<std::collections::HashSet<String>>,
     store_lock: Mutex<()>,
     input: std::sync::OnceLock<imp::Input>,
+    ptyxis_started: AtomicBool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -214,6 +215,7 @@ impl Manager {
         let setup = cfg.input.take();
         let m = Arc::new(Self {
             input: Default::default(),
+            ptyxis_started: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 set,
                 peers: vec![],
@@ -1655,6 +1657,13 @@ impl Manager {
                 self.unpair(&s("host"))?;
                 self.apply();
             }
+            "ptyxis" => {
+                let on = match a.get("on") {
+                    Some(_) => Some(b()?),
+                    None => None,
+                };
+                return self.ptyxis_setting(on);
+            }
             "ssh_passwords" => {
                 let on = a["on"].as_bool().ok_or("Use on or off.")?;
                 let ca = self
@@ -1726,6 +1735,8 @@ mod certs;
 #[path = "manager_menu.rs"]
 mod menu;
 pub use menu::remote_poweroff;
+#[path = "manager_ptyxis.rs"]
+mod ptyxis;
 #[path = "manager_input.rs"]
 mod imp;
 

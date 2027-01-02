@@ -512,6 +512,8 @@ fn pair_exchanges_certs_renews_and_revokes() {
     assert!(renewed_cert.serial > initial_cert.serial);
     assert!(renewed_cert.critical_options.contains_key("source-address"));
 
+    ma.assert_ptyxis_pairing_lifecycle(&ha.stable_id(), &la.peer_id);
+
     // Revoke on B -> renewal from A fails and KRL is populated
     mb.call("cert_revoke", &json!({"host": hb.stable_id()})).unwrap();
     assert!(ma.renew_cert_for_host(&ha.stable_id()).is_err());

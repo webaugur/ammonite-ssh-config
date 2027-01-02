@@ -70,6 +70,7 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Add and remove Terminal (Ptyxis) profiles for paired machines; disable with ammonite-link ctl ptyxis off (webaugur/ammonite#126).
   * Remove the ssh.socket ordering that stopped SSH from starting at boot; order Chain Link key generation before sshd itself (webaugur/ammonite#123).
   * Reload SSH only when the SSH server is active.
   * Keep host certificate principals, SSH config aliases and certificate-authority known_hosts entries synchronized (webaugur/ammonite#124).
