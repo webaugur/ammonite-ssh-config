@@ -795,3 +795,16 @@ Tradeoffs: the forwarded applications do not share the remote desktop's running 
 When a forwarded or fallback session ends through waypipe, waypipe returns exit status 0 rather than the remote shell's exit status. Ordinary SSH connections retain their original exit status.
 
 The feature is enabled by default. `ammonite-link ctl waypipe off` creates `~/.local/share/ammonite-link/waypipe-disabled` (under XDG_DATA_HOME) and changes Chain Link's Terminal profiles back to ordinary SSH; `ammonite-link ctl waypipe on` removes it and restores forwarding. The change applies to new connections. For one connection, run `/usr/bin/ssh <alias>` or `AMMONITE_LINK_WAYPIPE=0 ssh <alias>`.
+
+## 20. Input capture prompts and Lan Mouse lifetime (0.5.8)
+
+- GNOME 50's xdg-desktop-portal reports InputCapture interface version 1. Restore tokens and persist_mode belong to version 2 (CreateSession2 and Start), so the "Allow Remote Input Capturing" grant cannot be remembered. GNOME asks again for every new capture session. The goal is therefore one capture session per login.
+- Each new Lan Mouse process, and each removal and re-addition of the controlled client, creates a new portal capture session. In 0.5.7 the daemon stopped Lan Mouse when it had not opened its socket within 8 seconds (at login on Tower it took longer), started it in "receive" mode before graphical-session.target and restarted it in "control" mode once the desktop was up, and removed a client for a minute when its peer refused input or the edge bounced, adding it back afterwards. Each of these produced another prompt.
+- Now the daemon waits up to 60 seconds for Lan Mouse and never stops a unit that is still active and starting. While this computer controls another and the desktop session is not up yet, it does not start Lan Mouse, so the first start is already in control mode. A refusing or bouncing peer's client stays configured but is deactivated, and is activated again after the retry minute.
+- Managed Lan Mouse clients and authorized-key descriptions are tagged with the paired machine's Chain Link peer id instead of the local host record id. Hooks accept either id, so older configs keep working until the daemon rewrites them.
+- lan-mouse 0.12.0-3 reports a visit (enter hook) only after the peer acknowledges it, and ignores edge crossings for one second after a visit failed because the peer was not connected. Before, an unreachable peer made Lan Mouse enter and leave many times per second while the pointer rested on the edge.
+
+## 21. Quiet forwarded sessions (0.5.8)
+
+- The forwarded login shell and remote command run under dbus-run-session with `--dbus-daemon=/usr/lib/ammonite-link/dbus-daemon-quiet`. That wrapper appends the private dbus-daemon's stderr, and the stderr of the services it activates, to `$XDG_RUNTIME_DIR/ammonite-link/waypipe-<pid>.log` (or a private directory under TMPDIR). Logs older than a day are removed. The forwarded application's own stderr stays on the terminal.
+- The forwarded session sets GTK_A11Y=none, GIO_USE_VFS=local (no gvfs, FUSE mounts, online accounts or volume monitors) and EGL_LOG_LEVEL=fatal (hides Mesa's "failed to get driver name for fd -1", which is expected with --no-gpu).

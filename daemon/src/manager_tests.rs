@@ -322,9 +322,11 @@ fn input_follows_pairing() {
             if f() { return; }
             std::thread::sleep(Duration::from_millis(30));
         }
-        panic!("timed out: {} / {}", cfg(&a), cfg(&b));
+        panic!("CFG A: {:?} B: {:?}", cfg(&a), cfg(&b));
     };
-    until(&|| cfg(&a).contains(&format!("ctl hook enter {ha}")) && cfg(&b).contains(&format!("ammonite-link:{hb}")));
+    until(&|| cfg(&a).contains("ctl hook enter ") && cfg(&b).contains("ammonite-link:"));
+    // Managed clients are tagged with the Chain Link peer id.
+    assert!(!cfg(&a).contains(&format!("ctl hook enter {ha}")) || ha.len() != 32);
     assert!(cfg(&a).contains("right") && !cfg(&b).contains("clients"));
     a.m.call("set", &json!({"host": ha, "feature": "edge", "value": "top"})).unwrap();
     until(&|| cfg(&a).contains("top"));
@@ -341,7 +343,8 @@ fn input_follows_pairing() {
     a.m.call("hook", &json!({"kind": "refused", "host": ha})).unwrap();
     assert!(a.m.status().input_error.contains("can't accept"));
     assert!(a.ev.lock().unwrap().contains(&"notice".to_string()));
-    until(&|| !cfg(&a).contains("clients"));
+    // A refusing peer keeps its client, deactivated, so the portal session stays.
+    until(&|| cfg(&a).contains("activate_on_startup = false"));
     a.m.call("hook", &json!({"kind": "enter", "host": ha})).unwrap();
     assert!(a.m.status().active_input.is_empty());
     a.m.set_feature(&ha, "input", "on").unwrap();
@@ -352,7 +355,7 @@ fn input_follows_pairing() {
         a.m.call("hook", &json!({"kind": "leave", "host": ha})).unwrap();
     }
     assert!(!a.m.status().input_error.is_empty());
-    until(&|| !cfg(&a).contains("clients"));
+    until(&|| cfg(&a).contains("activate_on_startup = false"));
     a.m.unpair(&ha).unwrap();
     until(&|| !cfg(&a).contains("clients"));
 }

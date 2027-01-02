@@ -217,7 +217,7 @@ def main():
         ctl(a, "input", "on", ha)
         check(until(lambda: "can't accept" in a.st()["input_error"], 25), "refusal is reported")
         check("can't accept" in ctl(a, "status").stdout, "ctl status shows the refusal")
-        check(until(lambda: not ipc(a)["Enumerate"]), "refusing client is removed")
+        check(until(lambda: ipc(a)["Enumerate"] and not ipc(a)["Enumerate"][0][2]["active"]), "refusing client stays, deactivated")
         time.sleep(2)
         n = read(T + "/Alpha.log").count("entering client")
         time.sleep(3)

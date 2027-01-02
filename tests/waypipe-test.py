@@ -336,11 +336,14 @@ os.execv("/usr/bin/ssh", ["/usr/bin/ssh", "-F", {str(S / "config")!r}] + args)
         p = (ROOT / "data/waypipe-ssh").read_text()
         p = p.replace('SSH = "/usr/bin/ssh"', f"SSH = {str(testssh)!r}")
         p = p.replace('LIB = "/usr/lib/ammonite-link"', f"LIB = {str(LIB)!r}")
+        p = p.replace('/usr/lib/ammonite-link/dbus-daemon-quiet', str(LIB / 'dbus-daemon-quiet'))
         if missing:
             # Simulate a remote machine without waypipe without changing /usr.
             p = p.replace("if [ -x /usr/bin/waypipe ]; then", "if [ -x /nonexistent/waypipe ]; then")
             p = p.replace("elif command -v waypipe >/dev/null 2>&1;", "elif false;")
         write(LIB / "waypipe-ssh", p, 0o755)
+        q = (ROOT / "data/dbus-daemon-quiet").read_text()
+        write(LIB / "dbus-daemon-quiet", q, 0o755)
         link = LIB / "waypipe-session"
         if not link.is_symlink():
             link.symlink_to("waypipe-ssh")

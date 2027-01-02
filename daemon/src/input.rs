@@ -58,6 +58,8 @@ pub struct Want {
     pub run: bool,
     /// This computer controls another, even if that client is paused.
     pub controls: bool,
+    /// Clients kept configured but deactivated while their peer refuses input.
+    pub paused: Vec<String>,
 }
 
 pub fn valid_fp(f: &str) -> bool {
@@ -223,6 +225,13 @@ impl Driver {
         if o.status.success() { Ok(()) } else { Err(format!("Cannot {verb} Lan Mouse: {}", String::from_utf8_lossy(&o.stderr).trim())) }
     }
 
+    fn unit_active(&self) -> bool {
+        matches!(self.s.launch, Launch::Systemd)
+            && Command::new("systemctl").args(["--user", "is-active", "--quiet", UNIT])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status().is_ok_and(|s| s.success())
+    }
+
     fn start(&mut self, want: &Want) -> Result<()> {
         match self.s.launch {
             Launch::FileOnly => return Ok(()),
@@ -244,9 +253,16 @@ impl Driver {
                 self.child = Some(c.spawn().map_err(io)?);
             }
         }
-        let end = Instant::now() + Duration::from_secs(8);
+        // At login Lan Mouse can take longer than a few seconds to open its
+        // socket. Stopping it here and starting it again creates a new portal
+        // capture session, and GNOME asks to approve input capture again.
+        let wait = if matches!(self.s.launch, Launch::Systemd) { 60 } else { 8 };
+        let end = Instant::now() + Duration::from_secs(wait);
         while !self.running() {
             if Instant::now() > end {
+                if self.unit_active() {
+                    return Err("Lan Mouse is still starting.".into());
+                }
                 self.stop();
                 return Err("Lan Mouse did not start.".into());
             }
@@ -280,15 +296,21 @@ impl Driver {
         }
         if !want.run && self.owned() {
             self.stop();
-        } else if matches!(self.s.launch, Launch::Systemd) && self.owned() {
+        } else if matches!(self.s.launch, Launch::Systemd) && self.owned() && self.running() {
             // Restart when a desktop appears or goes away, or the role changes.
+            // Never restart a Lan Mouse that is still starting: its marker is
+            // written only once it runs.
             let was = std::fs::read_to_string(self.marker()).unwrap_or_default();
             if was != self.mode(want) { self.stop(); }
         }
         let mut warn = String::new();
         if !self.running() {
             warn = self.apply_file(want)?;
-            if want.run { self.start(want)?; }
+            // This computer controls another but its desktop is not up yet:
+            // wait, instead of starting in "receive" mode and restarting in
+            // "control" mode (a second portal session) once the desktop starts.
+            let wait_for_desktop = want.controls && matches!(self.s.launch, Launch::Systemd) && !desktop_active();
+            if want.run && !wait_for_desktop { self.start(want)?; }
         }
         if self.running() {
             let (w, revoked) = self.apply_ipc(want)?;
@@ -333,7 +355,7 @@ impl Driver {
             e.insert("ips".into(), c.ips.iter().map(|i| toml::Value::from(i.to_string())).collect::<Vec<_>>().into());
             if c.port != PORT { e.insert("port".into(), (c.port as i64).into()); }
             e.insert("position".into(), c.edge.as_str().into());
-            e.insert("activate_on_startup".into(), true.into());
+            e.insert("activate_on_startup".into(), (!want.paused.contains(&c.id)).into());
             e.insert("enter_hook".into(), self.hook("enter", &c.id).into());
             e.insert("leave_hook".into(), self.hook("leave", &c.id).into());
             list.push(e.into());
@@ -399,7 +421,9 @@ impl Driver {
             if ips != w.ips { reqs.push(json!({"UpdateFixIps": [h, w.ips]})); }
             if v["port"] != json!(w.port) { reqs.push(json!({"UpdatePort": [h, w.port]})); }
             if edge(&v) != w.edge { reqs.push(json!({"UpdatePosition": [h, w.edge.as_str()]})); }
-            if !active { reqs.push(json!({"Activate": [h, true]})); }
+            if want.paused.contains(&w.id) {
+                if active { reqs.push(json!({"Activate": [h, false]})); }
+            } else if !active { reqs.push(json!({"Activate": [h, true]})); }
             if !reqs.is_empty() {
                 dirty = true;
                 for r in reqs { c.send(r)?; }
@@ -446,6 +470,7 @@ mod tests {
             clients: vec![Client { id: "abc".into(), hostname: Some("lab.local".into()), ips: vec!["10.0.0.2".parse().unwrap()], port: PORT, edge: Edge::Right }],
             run: true,
             controls: true,
+            paused: vec![],
         }
     }
 

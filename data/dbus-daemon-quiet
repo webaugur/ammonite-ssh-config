@@ -1,0 +1,17 @@
+#!/bin/sh
+# Chain Link forwarded sessions (webaugur/ammonite#128).
+# dbus-run-session starts the private bus daemon through this wrapper, so the
+# daemon's own messages and those of the services it activates go to a log
+# file instead of the terminal. The forwarded application's stderr is unchanged.
+dir="${XDG_RUNTIME_DIR:-}"
+if [ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ]; then
+    dir="$dir/ammonite-link"
+else
+    dir="${TMPDIR:-/tmp}/ammonite-link-$(id -u)"
+fi
+if mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null; then
+    # Drop logs older than a day.
+    find "$dir" -name 'waypipe-*.log' -type f -mmin +1440 -delete 2>/dev/null
+    exec /usr/bin/dbus-daemon "$@" 2>>"$dir/waypipe-$$.log"
+fi
+exec /usr/bin/dbus-daemon "$@" 2>/dev/null

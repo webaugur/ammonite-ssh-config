@@ -62,6 +62,7 @@ done
 install -d -m 755 "$D/etc/ssh/sshd_config.d"
 install -D -m 755 data/ssh-wrapper "$D/usr/lib/ammonite-link/bin/ssh"
 install -D -m 755 data/waypipe-ssh "$D/usr/lib/ammonite-link/waypipe-ssh"
+install -D -m 755 data/dbus-daemon-quiet "$D/usr/lib/ammonite-link/dbus-daemon-quiet"
 ln -s waypipe-ssh "$D/usr/lib/ammonite-link/waypipe-session"
 install -D -m 644 data/ammonite-link-waypipe.sh "$D/etc/profile.d/ammonite-link-waypipe.sh"
 install -D -m 644 data/80-ammonite-link-waypipe.conf "$D/usr/lib/environment.d/80-ammonite-link-waypipe.conf"
@@ -76,6 +77,9 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Keep one Lan Mouse and one portal input-capture session per login: wait for a slow start instead of restarting it, wait for the desktop before starting in control mode, and deactivate rather than remove a refusing peer's client (webaugur/ammonite#130).
+  * Tag managed Lan Mouse clients with the Chain Link peer id and accept both ids in hooks (webaugur/ammonite#130).
+  * Quiet forwarded waypipe sessions: private bus and activated services log to \$XDG_RUNTIME_DIR/ammonite-link/waypipe-<pid>.log, GTK_A11Y=none, GIO_USE_VFS=local, EGL_LOG_LEVEL=fatal (webaugur/ammonite#128).
   * Forward Wayland windows for interactive ssh <paired host> <command> as well as login shells; run waypipe with --no-gpu to avoid a waypipe crash in the NVIDIA driver (webaugur/ammonite#128).
   * Automatically forward Wayland windows over interactive SSH to paired machines with waypipe; disable with ammonite-link ctl waypipe off (webaugur/ammonite#128).
   * Add and remove Terminal (Ptyxis) profiles for paired machines; disable with ammonite-link ctl ptyxis off (webaugur/ammonite#126).

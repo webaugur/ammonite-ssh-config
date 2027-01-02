@@ -98,6 +98,9 @@ impl Manager {
         let (sharing, found) = { let i = self.lock(); (i.set.sharing, i.peers.clone()) };
         if !sharing { return w; }
         let peers = self.inp().map(|s| s.peers.clone()).unwrap_or_default();
+        // A refusing peer's client stays configured but deactivated. Removing
+        // it and adding it back a minute later recreates the portal capture
+        // session, and GNOME asks to approve input capture again.
         let refused: Vec<String> = self.inp().map(|mut s| {
             s.refused.retain(|_, (t, _)| t.elapsed() < RETRY);
             s.refused.keys().cloned().collect()
@@ -107,10 +110,12 @@ impl Manager {
             w.run = true;
             if peers.get(&l.peer_id).is_some_and(|p| !p.on) { continue; }
             let Some(fp) = l.lan_mouse_fingerprint.clone().filter(|f| input::valid_fp(f)) else { continue };
-            let id = h.stable_id();
+            // Tag Lan Mouse entries with the Chain Link peer id, the one
+            // identity of the paired machine, not the local host record id.
+            let id = l.peer_id.clone();
             if l.input_control {
                 w.controls = true;
-                if refused.contains(&l.peer_id) { continue; }
+                if refused.contains(&l.peer_id) { w.paused.push(id.clone()); }
                 let seen = found.iter().find(|p| p.id == l.peer_id);
                 let mut ips: Vec<IpAddr> = seen.map(|p| &p.address).into_iter().chain([&h.address]).chain(&h.addresses)
                     .filter_map(|a| a.parse().ok()).collect();
@@ -132,7 +137,7 @@ impl Manager {
         let err = d.apply(&w).unwrap_or_else(|e| e);
         let edges = d.user_edges();
         let on: Vec<(Host, Link)> = self.paired().into_iter().filter(|(_, l)| w.run && l.sharing.input).collect();
-        let live: Vec<String> = on.iter().map(|(h, _)| h.stable_id()).collect();
+        let live: Vec<String> = on.iter().flat_map(|(h, l)| [h.stable_id(), l.peer_id.clone()]).collect();
         let keep: Vec<String> = on.into_iter().map(|(_, l)| l.peer_id).collect();
         let Some(mut s) = self.inp() else { return };
         s.fp = d.fp.clone();
@@ -231,7 +236,13 @@ impl Manager {
 
     pub(super) fn hook(self: &Arc<Self>, kind: &str, id: &str) -> Result<()> {
         let enter = match kind { "enter" => true, "leave" | "refused" => false, _ => return Err("Use enter, leave or refused.".into()) };
-        let (h, l) = self.by_host(id)?;
+        // Hooks carry the peer id; older configs carry the local host id.
+        let (h, l) = match self.by_peer(id) {
+            Some(x) => x,
+            None => self.by_host(id)?,
+        };
+        let id = h.stable_id();
+        let id = id.as_str();
         let i = self.input.get().ok_or("Input sharing is not available here.")?;
         if !l.input_control || !l.sharing.input { return Err("Input sharing is off for this host.".into()); }
         let Some(mut s) = self.inp() else { return Ok(()) };
