@@ -121,3 +121,28 @@ mod tests {
         assert_ne!(keygen(&two).unwrap(), fp);
         assert!(!provision(&one, None, |_, _| unreachable!()).unwrap());
         let a = Account {
+            name: "user".into(),
+            uid: 1000,
+            gid: 1000,
+            home: "/".into(),
+        };
+        let s = Secrets::open(&t.path().join(".ssh")).unwrap();
+        assert!(provision(&one, Some(&a), |_, k| Ok(crypto::fingerprint(
+            &s.adopt(k)?.public()
+        )))
+        .unwrap());
+        assert_eq!(crypto::fingerprint(&s.identity().unwrap().public()), fp);
+        assert!(!one.join("identity").exists());
+        assert_eq!(keygen(&one).unwrap(), fp);
+        assert!(!one.join("identity").exists());
+        // An existing user identity is kept.
+        provision(&two, Some(&a), |_, k| {
+            Ok(crypto::fingerprint(&s.adopt(k)?.public()))
+        })
+        .unwrap();
+        assert_eq!(keygen(&two).unwrap(), fp);
+        assert!(wants_linger(&one));
+        fs::write(one.join("linger-set"), "user").unwrap();
+        assert!(!wants_linger(&one));
+    }
+}
