@@ -454,3 +454,76 @@ fn run() -> Result<()> {
                 if let Some((n, _, new)) = sig.parameters.get::<(String, String, String)>() {
                     if new.is_empty() && s.notifier.borrow().as_deref() == Some(n.as_str()) {
                         *s.notifier.borrow_mut() = None;
+                        sh.lock().unwrap().attached = false;
+                    }
+                }
+            },
+        )
+    };
+    let _acted = {
+        let (s, sh) = (state.clone(), shown.clone());
+        conn.subscribe_to_signal(
+            Some(notify::NAME),
+            Some(notify::NAME),
+            Some("ActionInvoked"),
+            Some(notify::PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |sig| {
+                if let Some((id, act)) = sig.parameters.get::<(u32, String)>() {
+                    let f = sh.lock().unwrap().fallback.clone();
+                    if let Some((fid, req)) = f {
+                        if fid == id && (act == "decline" || act == "block") {
+                            let _ = s.link.call(&act, &serde_json::json!({ "request": req }));
+                        }
+                    }
+                }
+            },
+        )
+    };
+
+    let pending = Rc::new(Cell::new(false));
+    let monitor = gio::File::for_path(state.store.dir())
+        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .map_err(|err| eprintln!("Cannot watch the SSH directory: {err}"))
+        .ok();
+    if let Some(m) = &monitor {
+        let (s, c) = (state.clone(), conn.clone());
+        m.connect_changed(move |_, _, _, _| {
+            if pending.replace(true) {
+                return;
+            }
+            let (s, c, p) = (s.clone(), c.clone(), pending.clone());
+            glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                p.set(false);
+                if let Err(err) = s.refresh(&c) {
+                    eprintln!("Cannot export hosts: {err}");
+                }
+            });
+        });
+    }
+    {
+        // Hourly expiry, and a catch-up for included config files outside ~/.ssh.
+        let (s, c) = (state.clone(), conn.clone());
+        glib::timeout_add_seconds_local(3600, move || {
+            if s.history
+                .borrow_mut()
+                .prune(clipboard::now())
+                .unwrap_or(false)
+            {
+                emit(&c, CLIP, "Changed");
+            }
+            let _ = s.refresh(&c);
+            glib::ControlFlow::Continue
+        });
+    }
+    glib::MainLoop::new(None, false).run();
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("ammonite-linkd: {e}");
+        std::process::exit(1);
+    }
+}
