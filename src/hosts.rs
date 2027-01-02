@@ -333,6 +333,32 @@ impl Store {
         Ok(())
     }
 
+    /// Names that one Host line explicitly lists together.
+    pub fn config_alias_groups(&self) -> Vec<Vec<String>> {
+        let mut blocks = Vec::new();
+        let mut seen = HashSet::new();
+        read_config(
+            self.dir(),
+            &self.dir().join("config"),
+            0,
+            &mut blocks,
+            &mut seen,
+        );
+        let mut groups: Vec<Vec<String>> = blocks
+            .into_iter()
+            .filter(|b| !b.disabled)
+            .map(|b| {
+                b.patterns
+                    .into_iter()
+                    .filter(|p| !p.contains(['*', '?', '!']))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|g| !g.is_empty())
+            .collect();
+        groups.dedup();
+        groups
+    }
+
     /// Every known host once, with other ~/.ssh/config names for the same
     /// endpoint collected as aliases.
     pub fn known_hosts_merged(&self) -> Result<Vec<Host>> {

@@ -285,6 +285,232 @@ fn run_limited(mut c: std::process::Command, secs: u64) -> Result<std::process::
 
 static WAKING: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 
+fn host_conflicts(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+    let akeys: Vec<&str> = a.iter().filter_map(|k| k.strip_prefix("key:")).collect();
+    let bkeys: Vec<&str> = b.iter().filter_map(|k| k.strip_prefix("key:")).collect();
+    akeys.iter().any(|x| {
+        let kind = x.split_whitespace().next();
+        let same_kind: Vec<&str> = bkeys
+            .iter()
+            .copied()
+            .filter(|y| y.split_whitespace().next() == kind)
+            .collect();
+        !same_kind.is_empty() && !same_kind.iter().any(|y| akeys.contains(y))
+    })
+}
+
+fn advertised_names(h: &Host) -> Vec<String> {
+    h.link
+        .as_ref()
+        .and_then(|l| l.extra.get("host_principals"))
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+struct HostGroup {
+    hosts: Vec<Host>,
+    keys: BTreeSet<String>,
+    link_id: String,
+    local: bool,
+}
+
+impl HostGroup {
+    fn new(h: Host, known: &[Known]) -> Self {
+        let mut keys: BTreeSet<String> = keys_for(known, &h).into_iter().collect();
+        let link_id = h
+            .link
+            .as_ref()
+            .map(|l| l.peer_id.clone())
+            .unwrap_or_default();
+        if !link_id.is_empty() {
+            keys.insert(format!("link:{link_id}"));
+        }
+        Self {
+            hosts: vec![h],
+            keys,
+            link_id,
+            local: false,
+        }
+    }
+
+    fn compatible(&self, b: &Self) -> bool {
+        (self.link_id.is_empty() || b.link_id.is_empty() || self.link_id == b.link_id)
+            && !host_conflicts(&self.keys, &b.keys)
+    }
+
+    fn related(&self, b: &Self, groups: &[Vec<String>]) -> bool {
+        if !self.compatible(b) {
+            return false;
+        }
+        if self.keys.intersection(&b.keys).next().is_some() || (self.local && b.local) {
+            return true;
+        }
+        self.hosts.iter().any(|x| {
+            b.hosts.iter().any(|y| {
+                let explicit = groups
+                    .iter()
+                    .any(|g| g.iter().any(|n| n == &x.name) && g.iter().any(|n| n == &y.name))
+                    && x.port == y.port
+                    && x.user == y.user;
+                if explicit {
+                    return true;
+                }
+                let adv_x = advertised_names(x);
+                let adv_y = advertised_names(y);
+                (x.port == y.port)
+                    && ((!adv_x.is_empty()
+                        && adv_x.iter().any(|n| {
+                            n.eq_ignore_ascii_case(&y.name) || n.eq_ignore_ascii_case(&y.address)
+                        }))
+                        || (!adv_y.is_empty()
+                            && adv_y.iter().any(|n| {
+                                n.eq_ignore_ascii_case(&x.name)
+                                    || n.eq_ignore_ascii_case(&x.address)
+                            })))
+            })
+        })
+    }
+}
+
+fn group_hosts(mut pending: Vec<HostGroup>, groups: &[Vec<String>]) -> Vec<HostGroup> {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        'outer: for i in 0..pending.len() {
+            for j in i + 1..pending.len() {
+                if pending[i].related(&pending[j], groups) {
+                    let b = pending.remove(j);
+                    let a = &mut pending[i];
+                    a.hosts.extend(b.hosts);
+                    a.keys.extend(b.keys);
+                    a.local |= b.local;
+                    if a.link_id.is_empty() {
+                        a.link_id = b.link_id;
+                    }
+                    changed = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    pending
+}
+
+impl Manager {
+    /// One entry per machine for "ammonite-link ctl hosts".
+    pub fn listed_hosts(&self) -> Result<Vec<Host>> {
+        let hosts = self.cfg.store.known_hosts_merged()?;
+        let known = known_hosts(self.cfg.store.dir());
+        let addrs = self.local_addresses();
+        let names = vec![self.cfg.host.clone()];
+        let mut local_keys = BTreeSet::new();
+        if let Some(k) = std::fs::read_to_string(&self.cfg.host_key)
+            .ok()
+            .as_deref()
+            .and_then(pub_key)
+        {
+            local_keys.insert(format!("key:{k}"));
+        }
+        let groups = hosts
+            .into_iter()
+            .map(|h| {
+                let mut g = HostGroup::new(h, &known);
+                g.local = g.hosts[0].link.is_none()
+                    && (local_host(&g.hosts[0], &addrs, &names)
+                        || g.keys.intersection(&local_keys).next().is_some());
+                g
+            })
+            .collect();
+        let grouped = group_hosts(groups, &self.cfg.store.config_alias_groups());
+        Ok(grouped
+            .into_iter()
+            .map(|g| {
+                let primary = g
+                    .hosts
+                    .iter()
+                    .find(|h| h.link.is_some())
+                    .or_else(|| g.hosts.iter().find(|h| h.source != Source::Config))
+                    .unwrap_or(&g.hosts[0])
+                    .clone();
+                let mut out = primary;
+                for h in &g.hosts {
+                    for n in std::iter::once(&h.name).chain(h.aliases.iter()) {
+                        if n != &out.name && !out.aliases.contains(n) {
+                            out.aliases.push(n.clone());
+                        }
+                    }
+                    for a in std::iter::once(&h.address).chain(h.addresses.iter()) {
+                        if !out.addresses.contains(a) {
+                            out.addresses.push(a.clone());
+                        }
+                    }
+                }
+                out
+            })
+            .collect())
+    }
+
+    pub(super) fn ssh_aliases_for_peer(&self, h: &Host, advertised: &[String]) -> Vec<String> {
+        let known = known_hosts(self.cfg.store.dir());
+        let mut base = h.clone();
+        if let Some(l) = base.link.as_mut() {
+            l.extra
+                .insert("host_principals".into(), serde_json::json!(advertised));
+        }
+        let mut groups = vec![HostGroup::new(base, &known)];
+        for c in self.cfg.store.configured_hosts() {
+            groups.push(HostGroup::new(c, &known));
+        }
+        // Include other paired machines so an alias cannot silently be moved
+        // from one paired identity to another.
+        for other in self.cfg.store.saved_hosts().unwrap_or_default() {
+            if other.link.is_some() && other.stable_id() != h.stable_id() {
+                groups.push(HostGroup::new(other, &known));
+            }
+        }
+        let config_groups = self.cfg.store.config_alias_groups();
+        let grouped = group_hosts(groups, &config_groups);
+        let id = h.link.as_ref().map(|l| l.peer_id.as_str()).unwrap_or("");
+        let Some(g) = grouped.iter().find(|g| g.link_id == id) else {
+            return Vec::new();
+        };
+
+        // Only request aliases from this peer's own group. If another paired
+        // machine also names the alias, leave it alone.
+        let mut out = Vec::new();
+        for c in &g.hosts {
+            if c.source != Source::Config {
+                continue;
+            }
+            let mut candidates = vec![c.name.clone()];
+            for group in &config_groups {
+                if group.iter().any(|n| n == &c.name) {
+                    candidates.extend(group.iter().cloned());
+                }
+            }
+            for n in candidates {
+                if n.parse::<IpAddr>().is_ok()
+                    || n.starts_with("ammonite-link-")
+                    || out.contains(&n)
+                {
+                    continue;
+                }
+                let other = self.paired().into_iter().any(|(o, l)| {
+                    l.peer_id != id
+                        && (l.peer_host.eq_ignore_ascii_case(&n)
+                            || advertised_names(&o)
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(&n)))
+                });
+                if !other {
+                    out.push(n);
+                }
+            }
+        }
+        out
+    }
+}
+
 impl Manager {
     fn machines(&self) -> Result<(Vec<Machine>, String)> {
         let dir = self.cfg.store.dir();

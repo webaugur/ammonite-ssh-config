@@ -72,6 +72,8 @@ $PKG ($DEBVER) stable; urgency=medium
 
   * Remove the ssh.socket ordering that stopped SSH from starting at boot; order Chain Link key generation before sshd itself (webaugur/ammonite#123).
   * Reload SSH only when the SSH server is active.
+  * Keep host certificate principals, SSH config aliases and certificate-authority known_hosts entries synchronized (webaugur/ammonite#124).
+  * Show one entry per machine in ammonite-link ctl hosts (webaugur/ammonite#115).
   * Rename the app to Chain Link and add a Chain Link top-panel menu to wake and power down machines (webaugur/ammonite#120).
   * Highlight power-button pairing prompts with a red border.
   * Allow the root helper to write the SSH CA and sshd configuration; roll back failed pairings on both computers.

@@ -1121,6 +1121,12 @@ impl Manager {
             addresses: self.local_addresses(),
             ca_error,
             rollback: true,
+            host_principals: self.local_host_principals(
+                self.identity()
+                    .ok()
+                    .map(|(id, _)| crypto::id_of(&id.public()))
+                    .as_deref(),
+            ),
         }
     }
 
@@ -1329,6 +1335,17 @@ impl Manager {
             }
         }
         l.rdp_fingerprint = valid_fp(&m.rdp);
+        let advertised: Vec<String> = m
+            .host_principals
+            .iter()
+            .filter(|n| certs::valid_host_name(n))
+            .take(128)
+            .cloned()
+            .collect();
+        if !advertised.is_empty() {
+            l.extra
+                .insert("host_principals".into(), serde_json::json!(advertised));
+        }
         let alias = format!("ammonite-link-{peer}");
         if m.host_key.is_some() {
             l.ssh_host_alias = Some(alias.clone());

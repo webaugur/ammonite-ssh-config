@@ -127,7 +127,7 @@ impl State {
         match method {
             "GetVersion" => return Ok(Some((env!("CARGO_PKG_VERSION"),).to_variant())),
             "ListHosts" => {
-                let mut hosts = self.store.known_hosts_merged()?;
+                let mut hosts = self.link.listed_hosts()?;
                 for h in &mut hosts {
                     h.id = Some(h.stable_id());
                 }

@@ -65,6 +65,8 @@ pub struct Material {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ca_error: Option<String>,
     pub rollback: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_principals: Vec<String>,
 }
 
 /// Certificates exchanged over the authenticated channel after pairing acceptance.

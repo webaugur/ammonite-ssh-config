@@ -439,6 +439,66 @@ fn pair_exchanges_certs_renews_and_revokes() {
     let initial_cert = inspect_cert(&std::fs::read_to_string(&cert_p).unwrap()).unwrap();
     assert!(!initial_cert.critical_options.contains_key("source-address"));
 
+    let check_principal_lists = || {
+        let host_cert =
+            inspect_cert(&std::fs::read_to_string(ca_b.host_cert_path()).unwrap()).unwrap();
+        let config = std::fs::read_to_string(ma.cfg.store.dir().join("config")).unwrap();
+        let begin = format!("# BEGIN ammonite-link {}", la.peer_id);
+        let host_line = config
+            .lines()
+            .skip_while(|line| *line != begin)
+            .nth(1)
+            .unwrap();
+        let aliases: Vec<String> = host_line
+            .strip_prefix("Host ")
+            .unwrap()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(aliases, host_cert.principals);
+        for n in [
+            "thumper",
+            "Thumper",
+            "thumper.local",
+            "Thumper.local",
+            "127.0.0.1",
+        ] {
+            assert!(aliases.iter().any(|a| a == n), "missing {n}: {aliases:?}");
+        }
+        assert!(aliases.contains(&format!("ammonite-link-{}", la.peer_id)));
+        let known = std::fs::read_to_string(ma.cfg.store.dir().join("known_hosts")).unwrap();
+        let tag = format!("ammonite-link-ca:{}", la.peer_id);
+        let line = known.lines().find(|l| l.ends_with(&tag)).unwrap();
+        let patterns: Vec<&str> = line.split_whitespace().nth(1).unwrap().split(',').collect();
+        for n in &aliases {
+            assert!(
+                patterns.iter().any(|p| p.eq_ignore_ascii_case(n)),
+                "{n} missing from {line}"
+            );
+        }
+        for p in patterns {
+            assert!(aliases.iter().any(|n| n.eq_ignore_ascii_case(p)));
+        }
+        aliases
+    };
+    check_principal_lists();
+
+    // A custom client alias becomes part of the host certificate and stays there.
+    {
+        let path = ma.cfg.store.dir().join("config");
+        let old = std::fs::read_to_string(&path).unwrap();
+        let nl = char::from(10);
+        let custom = format!("Host rabbit-alias{nl}    HostName thumper.local{nl}{nl}");
+        std::fs::write(&path, format!("{custom}{old}")).unwrap();
+        ma.renew_cert_for_host(&ha.stable_id()).unwrap();
+        assert!(check_principal_lists().contains(&"rabbit-alias".to_string()));
+        ma.renew_cert_for_host(&ha.stable_id()).unwrap();
+        assert!(check_principal_lists().contains(&"rabbit-alias".to_string()));
+        let listed = ma.listed_hosts().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(listed[0].link.is_some());
+    }
+
     // Enable IP restriction on B for peer A, then renew from A -> renewed cert has source-address!
     let hb = mb.cfg.store.all_saved_hosts().unwrap().remove(0);
     mb.call(
