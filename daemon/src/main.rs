@@ -562,7 +562,11 @@ fn run() -> Result<()> {
                         sh.lock().unwrap().attached = on;
                         if on {
                             if let Some(id) = s.pending_clip.borrow_mut().take() {
-                                signal(&c, CLIP, "Received", &id);
+                                STATE.with(|st| {
+                                    if let Some((_, c, _)) = st.borrow().as_ref() {
+                                        signal(c, CLIP, "Received", &id);
+                                    }
+                                });
                             }
                         }
                         return Ok(None);
