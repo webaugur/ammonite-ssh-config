@@ -18,6 +18,9 @@ pub(super) struct LinkUi {
     shown_request: RefCell<String>,
 }
 
+const SHARES: [&str; 4] = ["public", "documents", "both", "none"];
+const SHARE_LABELS: [&str; 4] = ["Public", "Documents", "Public and Documents", "Nothing"];
+
 fn form(title: &str, action: &str) -> Rc<Form> {
     let f = Form::new(title, action);
     f.body.set_spacing(10);
@@ -302,6 +305,16 @@ impl Ui {
             f.body.append(&cb);
             checks.push((c, cb));
         }
+        let share_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let share_label = text_label("Folders to share with it");
+        share_label.set_hexpand(true);
+        share_label.set_xalign(0.0);
+        let share = gtk::DropDown::from_strings(&SHARE_LABELS);
+        share.set_valign(gtk::Align::Center);
+        share.update_property(&[gtk::accessible::Property::Label("Folders to share with it")]);
+        share_row.append(&share_label);
+        share_row.append(&share);
+        f.body.append(&share_row);
         let (ui, ff) = (self.clone(), f.clone());
         f.submit.connect_clicked(move |_| {
             let target = match (&peer, &addr) {
@@ -314,7 +327,8 @@ impl Ui {
                 .filter(|(_, c)| c.is_active())
                 .map(|(n, _)| *n)
                 .collect();
-            match linkctl::call("pair", json!({"target": target, "caps": caps})) {
+            let offer = SHARES.get(share.selected() as usize).copied().unwrap_or("public");
+            match linkctl::call("pair", json!({"target": target, "caps": caps, "share": offer})) {
                 Ok(v) => {
                     ff.dialog.close();
                     ui.pairing_dialog(v["request"].as_str().unwrap_or(""));
@@ -687,6 +701,57 @@ impl Ui {
                         }
                     },
                 );
+            });
+        }
+
+        let share_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let share_label = text_label("Folders to share with it");
+        share_label.set_hexpand(true);
+        share_label.set_xalign(0.0);
+        let share = gtk::DropDown::from_strings(&SHARE_LABELS);
+        share.set_valign(gtk::Align::Center);
+        share.update_property(&[gtk::accessible::Property::Label("Folders to share with it")]);
+        let current = l
+            .extra
+            .get("share_offer")
+            .and_then(|v| v.as_str())
+            .and_then(|v| SHARES.iter().position(|s| *s == v))
+            .unwrap_or(0) as u32;
+        share.set_selected(current);
+        share_row.append(&share_label);
+        share_row.append(&share);
+        f.body.append(&share_row);
+        let peer_offer = l
+            .extra
+            .get("share_peer_offer")
+            .and_then(|v| v.as_str())
+            .map(|v| match v {
+                "public" => "Public",
+                "documents" => "Documents",
+                "both" => "Public and Documents",
+                "none" => "nothing",
+                _ => "unknown",
+            });
+        let peer_label = text_label(&match peer_offer {
+            Some(p) => format!("It shares with this computer: {p}"),
+            None => "It shares with this computer: not known yet".to_string(),
+        });
+        peer_label.add_css_class("dim-label");
+        f.body.append(&peer_label);
+        {
+            let (ui, id, last) = (self.clone(), id.clone(), Cell::new(current));
+            share.connect_selected_notify(move |d| {
+                let n = d.selected();
+                let Some(v) = SHARES.get(n as usize) else { return };
+                if n == last.get() {
+                    return;
+                }
+                last.set(n);
+                ui.link_call_async("share", json!({"host": id, "offer": v}), |ui, r| {
+                    if let Err(e) = r {
+                        ui.error("Chain Link", &e);
+                    }
+                });
             });
         }
 

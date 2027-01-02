@@ -12,6 +12,10 @@ Chain Link is packaged as **ammonite-link**. It is the host-sharing app growing 
 - `ammonite-link ctl` lists the command-line controls. Headless machines are ready after first boot; see `/etc/ammonite-link/headless.conf` and docs/DESIGN.md.
 - Pairing secrets live in `~/.ssh/ammonite-link/` (0600 files).
 
+## Folder sharing over SSH
+
+Paired machines share folders over SFTP with the Chain Link certificate. Each machine offers its Public folder by default; it can offer Documents, both, or nothing instead. Choose this in the pairing dialog, on the computer's page in Chain Link, or with `ammonite-link ctl share HOST public|documents|both|none`. The folders a paired machine offers appear in the file manager sidebar as bookmarks such as **🔗 Thumper Public**, stored in `~/.config/gtk-3.0/bookmarks`. Chain Link manages only the bookmark lines it created. The share choice controls what is shown, not access: the pairing certificate already allows a full SSH login as the same user. See [docs/DESIGN.md](docs/DESIGN.md) section 22.
+
 ## Wayland windows over SSH
 
 From a local Wayland desktop, run `ssh thumper` or open the **🔗 Thumper** profile in Terminal (Ptyxis), where Thumper is a paired machine. Graphical Wayland applications started in that login shell, or named directly as in `ssh thumper gnome-text-editor` from a terminal, appear on the local screen through waypipe, which ammonite-link installs as a dependency on both machines. File transfers, git, scripts and unpaired hosts use ordinary SSH.

@@ -564,6 +564,16 @@ key. `from=` limits where the key can be used from and is the easy option.
 - If Thumper does not have waypipe, the session prints one line and opens an ordinary shell.
 - Disable forwarding with `ammonite-link ctl waypipe off`; restore it with `ammonite-link ctl waypipe on`.
 
+## SSH folder sharing (0.5.9)
+
+David, 2027-01-02: "add ssh file sharing when we pair. share the Documents folder or a Public folder or both."
+
+- When pairing from the Chain Link app, choose **Folders to share with it**: Public (default), Documents, Public and Documents, or Nothing. The other computer only needs its power button pressed.
+- After pairing, each computer shows the folders the other shares in the file manager sidebar (Ammonite Shell, Nautilus and GTK file choosers), for example **🔗 Thumper Public** and **🔗 Thumper Documents**. Opening one connects over SFTP with the Chain Link certificate, without a password.
+- Change the choice later on the computer's page in Chain Link, or with `ammonite-link ctl share thumper documents`. The other computer updates its sidebar within about 30 seconds.
+- Choosing Nothing removes the entries on the other computer. Unpairing removes them on the computer that unpairs.
+- The choice decides what appears in the sidebar. It is not a security boundary, because the paired certificate already allows a full SSH login as the same user.
+
 ## Prioritized changes
 
 ### 1. Information architecture

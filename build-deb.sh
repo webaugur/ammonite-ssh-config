@@ -77,6 +77,7 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Share the Public folder, the Documents folder, both or neither with each paired machine (default Public); show the folders a paired machine shares as file manager bookmarks such as "🔗 Thumper Public", opened over SFTP with the Chain Link certificate; set with ammonite-link ctl share HOST public|documents|both|none or in the Chain Link app.
   * Keep one Lan Mouse and one portal input-capture session per login: wait for a slow start instead of restarting it, wait for the desktop before starting in control mode, and deactivate rather than remove a refusing peer's client (webaugur/ammonite#130).
   * Tag managed Lan Mouse clients with the Chain Link peer id and accept both ids in hooks (webaugur/ammonite#130).
   * Quiet forwarded waypipe sessions: private bus and activated services log to \$XDG_RUNTIME_DIR/ammonite-link/waypipe-<pid>.log, GTK_A11Y=none, GIO_USE_VFS=local, EGL_LOG_LEVEL=fatal (webaugur/ammonite#128).

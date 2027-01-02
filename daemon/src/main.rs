@@ -412,6 +412,7 @@ fn run() -> Result<()> {
         || std::env::var("GSETTINGS_BACKEND").as_deref() == Ok("memory")
     {
         state.link.start_ptyxis();
+        state.link.start_shares();
     }
     if let Err(err) = state.refresh(&conn) {
         eprintln!("Cannot export hosts: {err}");

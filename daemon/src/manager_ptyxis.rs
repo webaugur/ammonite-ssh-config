@@ -41,14 +41,14 @@ fn valid_uuid(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-fn safe_alias(s: &str) -> bool {
+pub(super) fn safe_alias(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
 }
 
-fn managed_aliases(config: &str, peer: &str) -> Vec<String> {
+pub(super) fn managed_aliases(config: &str, peer: &str) -> Vec<String> {
     let begin = format!("# BEGIN ammonite-link {peer}");
     let end = format!("# END ammonite-link {peer}");
     let mut inside = false;
@@ -77,7 +77,7 @@ fn managed_aliases(config: &str, peer: &str) -> Vec<String> {
     }
 }
 
-fn machine_label(h: &Host, l: &Link, aliases: &[String]) -> String {
+pub(super) fn machine_label(h: &Host, l: &Link, aliases: &[String]) -> String {
     let name = h.name.trim();
     if !name.is_empty() && name.parse::<IpAddr>().is_err() {
         return name.chars().filter(|c| !c.is_control()).collect();

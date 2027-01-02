@@ -103,6 +103,8 @@ pub struct Manager {
     store_lock: Mutex<()>,
     input: std::sync::OnceLock<imp::Input>,
     ptyxis_started: AtomicBool,
+    shares_started: AtomicBool,
+    pending_share: Mutex<Option<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -216,6 +218,8 @@ impl Manager {
         let m = Arc::new(Self {
             input: Default::default(),
             ptyxis_started: AtomicBool::new(false),
+            shares_started: AtomicBool::new(false),
+            pending_share: Mutex::new(None),
             inner: Mutex::new(Inner {
                 set,
                 peers: vec![],
@@ -570,6 +574,10 @@ impl Manager {
                     let r = self.input_request(&peer, &req.op, &req.mime);
                     return w.seal(&r.unwrap_or_else(|| "off".into()));
                 }
+                if req.op == "share" {
+                    let r = self.handle_share(&peer, &req.mime).unwrap_or_else(|e| e);
+                    return w.seal(&r);
+                }
                 if req.op == "cert_renew" {
                     let r = self
                         .handle_cert_renew(&peer, from, &req.mime)
@@ -921,6 +929,8 @@ impl Manager {
     }
 
     pub fn pair(self: &Arc<Self>, target: &str, caps: Vec<String>) -> Result<String> {
+        // Only the ctl "pair" call that carries a folder choice sets this again.
+        let _ = self.set_pending_share(None);
         proto::check_caps(&caps)?;
         let avail = self.available();
         if caps.iter().any(|c| !avail.contains(c)) {
@@ -1161,6 +1171,7 @@ impl Manager {
                 return Err(format!("The other computer: {e}"));
             }
             let h = self.record(a, &theirs, ip, &r, initiator, by_button)?;
+            self.apply_pairing_share(&crypto::id_of(&a.peer_key), initiator);
             let peer = crypto::id_of(&a.peer_key);
             // Exchange signed SSH certificates when both sides have CA enabled.
             if self.cfg.ca.is_some() && theirs.user_ca_pub.is_some() {
@@ -1617,7 +1628,9 @@ impl Manager {
             "pair" => {
                 let caps: Vec<String> = serde_json::from_value(a["caps"].clone())
                     .map_err(|_| "Choose what to share.")?;
-                return Ok(json!({ "request": self.pair(&s("target"), caps)? }));
+                let request = self.pair(&s("target"), caps)?;
+                self.set_pending_share(a.get("share").and_then(|v| v.as_str()))?;
+                return Ok(json!({ "request": request }));
             }
             "cancel" => self.control(&s("request"), Ctl::Cancel)?,
             "decline" => self.control(&s("request"), Ctl::Decline)?,
@@ -1656,6 +1669,10 @@ impl Manager {
             "cert_revoke" => {
                 self.unpair(&s("host"))?;
                 self.apply();
+            }
+            "share" => {
+                let offer = a.get("offer").and_then(|v| v.as_str());
+                return self.share_setting(&s("host"), offer);
             }
             "ptyxis" => {
                 let on = match a.get("on") {
@@ -1744,6 +1761,8 @@ mod menu;
 pub use menu::remote_poweroff;
 #[path = "manager_ptyxis.rs"]
 mod ptyxis;
+#[path = "manager_shares.rs"]
+mod shares;
 #[path = "manager_input.rs"]
 mod imp;
 

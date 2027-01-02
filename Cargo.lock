@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "ammonite-link-powerkey"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "ammonite-ssh-config",
  "gio",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "ammonite-linkd"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "aes-gcm",
  "ammonite-ssh-config",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "ammonite-ssh-config"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "base64",
  "gtk4",
