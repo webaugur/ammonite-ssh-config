@@ -57,3 +57,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Move the persistent pairing label below the notification banner after the sandbox screenshot showed that the two overlapped.
 
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Published ammonite-link 0.5.2-1 and transitional ammonite-ssh-config 0.5.2-1 (source 5da1291, gh-pages e53dabc91). Fixed helper CA writes and rollback, extension attachment, prompts on all channels including GDM and lock screen, and power-button capture. 69 workspace tests passed across isolated runs; 16 real ~/.ssh files unchanged. 174 debs, all 172 earlier ones kept; signatures good.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#120): 0.5.3-1. Renamed the user-visible app to Chain Link while keeping package and internal identifiers. Added a separate Chain Link panel indicator so clipboard history keeps working; it lists configured and discovered machines and deduplicates by Link identity or SSH host key. Remote power-down uses the existing SSH certificate and a root-helper method limited to peers in the root-owned principals file, including restricted peers through their fixed relay. Added a red border only to power-button pairing prompts.

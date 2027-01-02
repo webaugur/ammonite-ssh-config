@@ -255,7 +255,7 @@ impl Manager {
             }
         }
         if let Some(why) = why {
-            let msg = format!("{why} The edge is paused and will be tried again in a minute. Check that Ammonite Link is up to date on {}.", h.name);
+            let msg = format!("{why} The edge is paused and will be tried again in a minute. Check that Chain Link is up to date on {}.", h.name);
             eprintln!("{msg}");
             s.bounces.clear();
             s.refused.insert(l.peer_id.clone(), (now, msg.clone()));

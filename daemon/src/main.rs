@@ -35,6 +35,7 @@ const XML: &str = r#"<node>
   <signal name="Prompt"><arg type="s"/></signal>
   <signal name="PromptDone"><arg type="s"/></signal>
   <signal name="InputFocus"><arg type="s"/></signal>
+  <signal name="MenuResult"><arg type="s"/></signal>
 </interface>
 <interface name="com.webaugur.AmmoniteLink.Clipboard1">
   <method name="Add"><arg name="mime" type="s" direction="in"/><arg name="data" type="ay" direction="in"/><arg name="offered" type="as" direction="in"/><arg name="id" type="s" direction="out"/><arg name="skipped" type="s" direction="out"/></method>
@@ -247,7 +248,7 @@ fn run() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: ammonite-linkd [--ssh-dir DIRECTORY]\n\nAmmonite Link user daemon."
+                    "Usage: ammonite-linkd [--ssh-dir DIRECTORY]\n\nChain Link user daemon."
                 );
                 return Ok(());
             }
@@ -257,6 +258,7 @@ fn run() -> Result<()> {
         match a {
             "--ssh-dir" => store = Some(Store::new(v)),
             "--ssh-relay" => return manager::relay(v),
+            "--remote-poweroff" => return manager::remote_poweroff(v),
             // Test options: a private bus and loopback networking.
             "--test-bus" => system_bus = Some(v.into()),
             "--test-port" => test_port = Some(v.parse().map_err(|_| "Bad port.")?),
@@ -373,6 +375,7 @@ fn run() -> Result<()> {
             Event::Changed => emit(&c2, LINK, "Changed"),
             Event::Focus(id) => signal(&c2, LINK, "InputFocus", &id),
             Event::Notice(t, b) => notify::notice(&c2, &t, &b),
+            Event::MenuResult(m) => signal(&c2, LINK, "MenuResult", &m),
             Event::Prompt(p) => prompt(&c2, &s2, &p),
             Event::PromptDone(r) => {
                 signal(&c2, LINK, "PromptDone", &r);
@@ -428,6 +431,42 @@ fn run() -> Result<()> {
         let (s, sh) = (state.clone(), shown.clone());
         conn.register_object(PATH, &info)
             .method_call(move |_, sender, _, _, method, p, inv| {
+                if method == "Call" {
+                    let op = arg::<String>(&p, 0).unwrap_or_default();
+                    if op.starts_with("menu_") {
+                        let parsed = arg::<String>(&p, 1).and_then(|v| {
+                            serde_json::from_str::<serde_json::Value>(&v).map_err(|e| e.to_string())
+                        });
+                        match parsed {
+                            Ok(a) => {
+                                let link = s.link.clone();
+                                let (tx, rx) = mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(link.menu_dispatch(&op, &a));
+                                });
+                                let mut pending = Some(inv);
+                                glib::timeout_add_local(Duration::from_millis(50), move || {
+                                    let r = match rx.try_recv() {
+                                        Ok(r) => r,
+                                        Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                                        Err(_) => Err("The menu action stopped unexpectedly.".into()),
+                                    };
+                                    let inv = pending.take().unwrap();
+                                    match r {
+                                        Ok(v) => inv.return_value(Some(&(v.to_string(),).to_variant())),
+                                        Err(e) => inv.return_dbus_error(
+                                            "com.webaugur.AmmoniteLink.Error",
+                                            &e,
+                                        ),
+                                    }
+                                    glib::ControlFlow::Break
+                                });
+                            }
+                            Err(e) => inv.return_dbus_error("com.webaugur.AmmoniteLink.Error", &e),
+                        }
+                        return;
+                    }
+                }
                 let r = (|| -> Result<Option<Variant>> {
                     if method == "AttachNotifier" {
                         let on: bool = arg(&p, 0)?;

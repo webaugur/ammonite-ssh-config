@@ -33,6 +33,8 @@ pub enum Event {
     Focus(String),
     /// Title and body of a passing notification.
     Notice(String, String),
+    /// Result of a background action from the top-panel menu.
+    MenuResult(String),
 }
 
 pub struct Config {
@@ -364,7 +366,15 @@ impl Manager {
             return Ok(());
         };
         let fp = crypto::fingerprint(&id.public());
+        let ssh_host_key = std::fs::read_to_string(&self.cfg.host_key)
+            .ok()
+            .and_then(|s| {
+                let f: Vec<&str> = s.split_whitespace().collect();
+                (f.len() >= 2 && f[0] == "ssh-ed25519").then(|| format!("{} {}", f[0], f[1]))
+            })
+            .unwrap_or_default();
         let me = Peer {
+            ssh_host_key,
             id: crypto::id_of(&id.public()),
             name: self.cfg.name.clone(),
             port: i.listener.as_ref().map_or(0, |l| l.port),
@@ -1556,7 +1566,14 @@ impl Manager {
     }
 
     /// Local control API. There is deliberately no way to accept from here.
+    pub fn menu_dispatch(self: &Arc<Self>, op: &str, a: &Value) -> Result<Value> {
+        self.menu_call(op, a)
+    }
+
     pub fn call(self: &Arc<Self>, op: &str, a: &Value) -> Result<Value> {
+        if op.starts_with("menu_") {
+            return self.menu_call(op, a);
+        }
         let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
         let b = || a["on"].as_bool().ok_or("Missing on.");
         match op {
@@ -1653,8 +1670,17 @@ pub fn relay(peer: &str) -> Result<()> {
     if !valid_id(peer) {
         return Err("Invalid peer.".into());
     }
+    // A restricted peer may request only this additional fixed action.
+    // Use the peer id stored in the forced command, not the one it sends.
+    if let Ok(cmd) = std::env::var("SSH_ORIGINAL_COMMAND") {
+        if let Some(id) = cmd.strip_prefix("/usr/bin/ammonite-linkd --remote-poweroff ") {
+            if valid_id(id) {
+                return remote_poweroff(peer);
+            }
+        }
+    }
     let mut s = std::os::unix::net::UnixStream::connect(relay_path())
-        .map_err(|_| "Ammonite Link is not running.")?;
+        .map_err(|_| "Chain Link is not running.")?;
     use std::io::Write;
     s.write_all(&(peer.len() as u32).to_be_bytes())
         .and_then(|_| s.write_all(peer.as_bytes()))
@@ -1680,6 +1706,9 @@ pub fn relay(peer: &str) -> Result<()> {
 
 #[path = "manager_certs.rs"]
 mod certs;
+#[path = "manager_menu.rs"]
+mod menu;
+pub use menu::remote_poweroff;
 #[path = "manager_input.rs"]
 mod imp;
 

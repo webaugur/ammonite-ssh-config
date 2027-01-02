@@ -103,6 +103,7 @@ fn node_with(name: &str, f: Fake, window: u32, mouse: bool) -> Node {
                 Event::Changed | Event::Focus(_) => return,
                 Event::Prompt(_) => "prompt".into(),
                 Event::Notice(..) => "notice".into(),
+                Event::MenuResult(m) => m,
                 Event::PromptDone(_) => "done".into(),
                 Event::Clip(_, d) => format!("clip {}", String::from_utf8_lossy(&d)),
             };

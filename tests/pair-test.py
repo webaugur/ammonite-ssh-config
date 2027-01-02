@@ -204,7 +204,7 @@ def main():
     con = until(lambda: read(r2 + "/console"))
     pin = con.split("PIN: ")[1][:6] if con else ""
     check(pe and pe["method"] == "pin" and len(pin) == 6, "headless PIN prompt on the console for the default account")
-    check("Ammonite Link pairing" in read(T + "/hk2.log") and pin not in read(T + "/hk2.log"), "journal has the prompt without the PIN")
+    check("Chain Link pairing" in read(T + "/hk2.log") and pin not in read(T + "/hk2.log"), "journal has the prompt without the PIN")
     e.call("pin", request=pe["request"], pin=pin)
     check(e.state("paired") and d.state("paired"), "PIN fallback paired")
 

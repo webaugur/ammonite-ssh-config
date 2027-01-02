@@ -145,7 +145,7 @@ impl Ui {
     fn link_call(self: &U, op: &str, args: Value) -> Option<Value> {
         let r = linkctl::call(op, args);
         self.sync_link();
-        r.map_err(|e| self.error("Ammonite Link", &e)).ok()
+        r.map_err(|e| self.error("Chain Link", &e)).ok()
     }
 
     fn link_call_async(
@@ -261,7 +261,7 @@ impl Ui {
             &p.name,
             &[
                 format!("{} · {}", p.host, p.address),
-                "Ammonite Link · Not paired".into(),
+                "Chain Link · Not paired".into(),
             ],
             "computer-symbolic",
         );
@@ -395,6 +395,37 @@ impl Ui {
                 return true;
             }
             *last.borrow_mut() = Some(p.clone());
+            let power_prompt = p.active() && p.method == "button";
+            let mut frame: gtk::Widget = ff.body.clone().upcast();
+            while let Some(parent) = frame.parent() {
+                if parent == *ff.dialog.upcast_ref::<gtk::Widget>() {
+                    break;
+                }
+                frame = parent;
+            }
+            {
+                let frame = frame;
+                if power_prompt {
+                    if let Some(display) = gtk::gdk::Display::default() {
+                        POWER_PROMPT_CSS.with(|loaded| {
+                            if !loaded.replace(true) {
+                                let css = gtk::CssProvider::new();
+                                css.load_from_string(
+                                    ".chain-link-power-prompt { border: 3px solid #e01b24; border-radius: 12px; }"
+                                );
+                                gtk::style_context_add_provider_for_display(
+                                    &display,
+                                    &css,
+                                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                                );
+                            }
+                        });
+                    }
+                    frame.add_css_class("chain-link-power-prompt");
+                } else {
+                    frame.remove_css_class("chain-link-power-prompt");
+                }
+            }
             if !p.active() {
                 done.set(true);
                 ui.refresh_hosts();
@@ -652,7 +683,7 @@ impl Ui {
                     json!({"host": id, "feature": "ssh-restrict", "value": v}),
                     |ui, r| {
                         if let Err(e) = r {
-                            ui.error("Ammonite Link", &e);
+                            ui.error("Chain Link", &e);
                         }
                     },
                 );
@@ -739,4 +770,8 @@ impl Ui {
         });
         f.dialog.present(Some(&self.window));
     }
+}
+
+thread_local! {
+    static POWER_PROMPT_CSS: Cell<bool> = const { Cell::new(false) };
 }

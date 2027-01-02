@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "ammonite-ssh-config"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 description = "SSH key management for the Ammonite desktop"
 license = "GPL-3.0-or-later"

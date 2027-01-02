@@ -891,7 +891,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
     }
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Ammonite Link")
+        .title("Chain Link")
         .default_width(860)
         .default_height(620)
         .width_request(360)
@@ -914,7 +914,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
     let (hosts_ui, hc) = ui_hosts::HostsUi::new();
     let link_ui = ui_link::LinkUi::new(&hosts_ui.page);
     if let Some(h) = host.and_then(|id| store.find_host(id).ok().flatten()) {
-        window.set_title(Some(&format!("Ammonite Link — {}", h.name)));
+        window.set_title(Some(&format!("Chain Link — {}", h.name)));
         hosts_ui.selected.borrow_mut().push(h);
     }
 
@@ -955,7 +955,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
     header.pack_start(&refresh);
 
     let menu = gio::Menu::new();
-    menu.append(Some("About Ammonite Link"), Some("app.about"));
+    menu.append(Some("About Chain Link"), Some("app.about"));
     menu.append(Some("Quit"), Some("app.quit"));
     let menu_button = gtk::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
@@ -1049,7 +1049,7 @@ pub fn build(app: &adw::Application, store: Store, initial_page: Option<&str>, h
         let w = window.clone();
         about.connect_activate(move |_, _| {
             let a = adw::AboutDialog::builder()
-                .application_name("Ammonite Link")
+                .application_name("Chain Link")
                 .application_icon(APP_ID)
                 .version(env!("CARGO_PKG_VERSION"))
                 .developer_name("Ammonite")

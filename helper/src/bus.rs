@@ -29,6 +29,7 @@ const XML: &str = r#"<node><interface name="com.webaugur.AmmoniteLink.PowerKey1"
 <method name="WaitForPress"><arg name="request" type="s" direction="in"/><arg name="timeout" type="u" direction="in"/><arg name="prompt" type="s" direction="in"/><arg name="result" type="s" direction="out"/></method>
 <method name="HoldPinPrompt"><arg name="request" type="s" direction="in"/><arg name="timeout" type="u" direction="in"/><arg name="prompt" type="s" direction="in"/><arg name="result" type="s" direction="out"/></method>
 <method name="Cancel"><arg name="request" type="s" direction="in"/></method>
+<method name="PowerOff"><arg name="peer" type="s" direction="in"/></method>
 </interface><interface name="com.webaugur.AmmoniteLink.SshCa1">
 <method name="EnsureCa"><arg name="user_ca_pub" type="s" direction="out"/><arg name="host_ca_pub" type="s" direction="out"/></method>
 <method name="SignUserKey"><arg name="peer_id" type="s" direction="in"/><arg name="pubkey" type="s" direction="in"/><arg name="validity_secs" type="t" direction="in"/><arg name="source_addresses" type="as" direction="in"/><arg name="forced_command" type="s" direction="in"/><arg name="cert" type="s" direction="out"/><arg name="serial" type="t" direction="out"/><arg name="valid_until" type="t" direction="out"/></method>
@@ -92,7 +93,7 @@ impl Inhibitor for Logind {
     fn inhibit(&self) -> Result<OwnedFd> {
         let args = (
             "handle-power-key",
-            "Ammonite Link",
+            "Chain Link",
             "Waiting for pairing confirmation",
             "block",
         )
@@ -236,7 +237,7 @@ impl Config {
 
     fn console(&self, account: &str, text: &str) {
         let msg = format!(
-            "Ammonite Link pairing for account {account}\n{}\n",
+            "Chain Link pairing for account {account}\n{}\n",
             clean(text)
         );
         // stderr goes to the journal. A one-time PIN is kept out of it.
@@ -306,6 +307,20 @@ struct Service {
     recent: RefCell<Vec<Instant>>,
 }
 
+/// The root-owned principals file records every currently paired peer.
+pub fn linked_principal(text: &str, peer: &str) -> bool {
+    let marker = format!("# ammonite-link:{peer}");
+    let plain = format!("{peer} {marker}");
+    let restricted = format!(
+        "restrict,command=\"{}\" {peer} {marker}",
+        ammonite_ssh_config::ca::relay_command(peer)
+    );
+    text.lines().any(|l| {
+        let l = l.trim();
+        l == plain || l == restricted
+    })
+}
+
 fn fail(inv: gio::DBusMethodInvocation, e: &str) {
     inv.return_dbus_error("com.webaugur.AmmoniteLink.PowerKey.Error", e);
 }
@@ -331,6 +346,59 @@ impl Service {
                 }
                 Err(e) => fail(inv, &e),
             },
+            "PowerOff" => {
+                let result = (|| -> Result<()> {
+                    let (peer,) = p.get::<(String,)>().ok_or("Bad arguments.")?;
+                    if !ammonite_ssh_config::link::valid_id(&peer) {
+                        return Err("Invalid peer.".into());
+                    }
+                    let (uid,) = call(
+                        &c,
+                        "org.freedesktop.DBus",
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "GetConnectionUnixUser",
+                        Some((sender,).to_variant()),
+                    )?
+                    .get::<(u32,)>()
+                    .ok_or("Unknown caller.")?;
+                    if uid == 0 {
+                        return Err("Not authorized.".into());
+                    }
+                    let (user, _) = crate::screen::account_for_uid(uid)
+                        .ok_or("Unknown caller.")?;
+                    let file = self.cfg.ca_paths().principals_file(&user)?;
+                    let principals = std::fs::read_to_string(file).unwrap_or_default();
+                    if !linked_principal(&principals, &peer) {
+                        return Err("This computer is not linked to the requesting peer.".into());
+                    }
+                    eprintln!("INFO: Power off requested for {user} by linked peer {peer}.");
+                    if let Some(r) = &self.cfg.test_root {
+                        return std::fs::write(r.join("poweroff"), &peer).map_err(|e| e.to_string());
+                    }
+                    // Give the SSH request time to return its acknowledgement.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(500));
+                        match std::process::Command::new("/usr/bin/systemctl")
+                            .args(["--no-ask-password", "--no-block", "poweroff"])
+                            .stdin(std::process::Stdio::null())
+                            .output()
+                        {
+                            Ok(o) if o.status.success() => {}
+                            Ok(o) => eprintln!(
+                                "WARN: Remote power off failed: {}",
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            ),
+                            Err(e) => eprintln!("WARN: Remote power off failed: {e}"),
+                        }
+                    });
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => inv.return_value(None),
+                    Err(e) => fail(inv, &e),
+                }
+            }
             "Cancel" => {
                 let id = p.get::<(String,)>().map(|x| x.0).unwrap_or_default();
                 if let Some(a) = self.active.borrow().as_ref() {

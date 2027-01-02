@@ -1,5 +1,5 @@
 [Unit]
-Description=Lan Mouse input sharing for Ammonite Link
+Description=Lan Mouse input sharing for Chain Link
 # Independent of any desktop session; ammonite-linkd starts and stops it.
 
 [Service]

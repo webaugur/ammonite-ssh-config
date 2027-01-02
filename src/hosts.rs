@@ -302,7 +302,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Replace the known_hosts entries for one alias owned by Ammonite Link.
+    /// Replace the known_hosts entries for one alias owned by Chain Link.
     pub fn set_link_host_key(&self, alias: &str, key: Option<&str>) -> Result<()> {
         if !alias.starts_with("ammonite-link-") || !crate::link::valid_id(alias) {
             return Err("Invalid host key alias.".into());

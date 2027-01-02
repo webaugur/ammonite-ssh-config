@@ -168,6 +168,9 @@ pub struct Peer {
     pub version: u32,
     pub caps: Vec<String>,
     pub fingerprint: String,
+    /// Public SSH host key, used only to combine duplicate menu entries.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ssh_host_key: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

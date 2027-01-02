@@ -1,4 +1,4 @@
-# Ammonite Link: use cases
+# Chain Link: use cases
 
 Written 2027-01-01 against ammonite-link 0.4.2-1 (048a0b7), for David to edit.
 David's verdict on the current app: it is almost completely unusable by someone
@@ -65,7 +65,7 @@ with a forced command.
   has just booted a fresh install. It is on the same LAN and has nothing
   attached.
 - **Ideal flow:**
-  1. Open Ammonite Link on Tower. Nearby computers are already listed.
+  1. Open Chain Link on Tower. Nearby computers are already listed.
   2. Click **Thumper**, then **Connect**. The dialog says: "Tap Thumper's power
      button briefly. Code 123 456."
   3. Tap the power button.
@@ -75,7 +75,7 @@ with a forced command.
   `default.target`, and the primary account lingers (`daemon/src/firstboot.rs`,
   DESIGN §18). On Tower, the **Hosts** tab has **Discover**, **Scan Network**,
   **Add Host…** and **Pair by Address…**. A discovered peer appears as
-  "Ammonite Link · Not paired" with **Pair…**. The dialog asks the user to tick
+  "Chain Link · Not paired" with **Pair…**. The dialog asks the user to tick
   **Mouse and keyboard**, **Clipboard**, **Audio (coming soon)**,
   **Screen (coming soon)** and **Remote workspace (coming soon)**. The code is
   shown with "Check that Thumper shows this code, then press its power button
@@ -238,7 +238,7 @@ key. `from=` limits where the key can be used from and is the easy option.
 ### 5. Add an existing SSH-only host, such as the clock Pi
 
 - **Goal:** Save the clock Pi and log in with a key.
-- **Start:** David is at Tower. The Pi runs SSH but not Ammonite Link, and its
+- **Start:** David is at Tower. The Pi runs SSH but not Chain Link, and its
   user is `clock`, different from Tower's user.
 - **Ideal flow:**
   1. Click **Add computer**. Select the Pi if it is discovered; otherwise type
@@ -383,7 +383,7 @@ key. `from=` limits where the key can be used from and is the easy option.
 - **Today:** On 2026-12-29 the pointer bounced at the edge dozens of times per
   second because Thumper had no input emulation, and the app showed nothing
   (#105). Since 0.4.2-1, `hook` in `daemon/src/manager_input.rs` pauses that
-  edge for a minute and sends a notification: "… Check that Ammonite Link is up
+  edge for a minute and sends a notification: "… Check that Chain Link is up
   to date on Thumper." The top of Hosts shows one status line, which displays
   only the first of the general error and the input error. If the daemon isn't
   reachable, `sync_link` hides the whole Link toolbar without explaining why.
@@ -512,7 +512,7 @@ key. `from=` limits where the key can be used from and is the easy option.
   text between them.
 - **Start:** The household member is at the desktop. The laptop is on the same
   home network.
-- **Ideal flow:** Open Ammonite Link, click the laptop's name, choose **Use my
+- **Ideal flow:** Open Chain Link, click the laptop's name, choose **Use my
   mouse and keyboard there**, and tap the laptop's power button. Done.
 - **Today:** Two of the three tabs are **My Keys** and **Authorized Keys**. The
   **Hosts** tab describes itself as "Computers you share with and SSH servers."

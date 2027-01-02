@@ -67,6 +67,8 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Rename the app to Chain Link and add a Chain Link top-panel menu to wake and power down machines (webaugur/ammonite#120).
+  * Highlight power-button pairing prompts with a red border.
   * Allow the root helper to write the SSH CA and sshd configuration; roll back failed pairings on both computers.
   * Show every pairing prompt on the desktop, text consoles, GDM login screen and lock screen; retry attaching the GNOME extension.
   * Hold all power-button devices through repeated press events and report failed grabs.
@@ -119,7 +121,7 @@ Replaces: $OLD (<< $DEBVER)
 Section: utils
 Priority: optional
 Homepage: https://github.com/webaugur/ammonite-ssh-config
-Description: Host sharing, clipboard history and SSH key manager for Ammonite
+Description: Chain Link host sharing, clipboard history and SSH key manager
  Includes the ammonite-linkd user daemon and a GNOME Shell clipboard extension.
  Create, import, list, rotate, and remove SSH keys, and manage which public
  keys are authorized to sign in to the local user's account.

@@ -1,4 +1,4 @@
-# Ammonite Link: design
+# Chain Link: design
 
 Status: 2026-12-29. Epic [webaugur/ammonite#80](https://github.com/webaugur/ammonite/issues/80).
 Updated with David's decisions of 2026-12-29 14:54. Step 1 (#81) and most of
@@ -10,7 +10,7 @@ One app manages every machine the user works with. It replaces both the separate
 SSH key manager (ammonite-ssh-config) and the planned console-sharing suite, and
 it replaces CopyQ as the clipboard manager without using X11.
 
-Name, chosen by David: **Ammonite Link**. Package and command: ammonite-link.
+Name, chosen by David: **Chain Link**. Package and command: ammonite-link.
 Daemon: ammonite-linkd. App id: com.webaugur.AmmoniteLink.
 D-Bus: com.webaugur.AmmoniteLink.Daemon at /com/webaugur/AmmoniteLink/Daemon,
 with interfaces com.webaugur.AmmoniteLink.Daemon1 and
@@ -23,7 +23,7 @@ need no move.
 
 ### Decisions (2026-12-29)
 
-1. The app is named Ammonite Link.
+1. The app is named Chain Link.
 2. The empty repository webaugur/ammonite-link is kept for later. Development
    continues in webaugur/ammonite-ssh-config.
 3. Pairing grants sharing only. SSH shell access is a separate per-host opt-in;
@@ -261,7 +261,7 @@ The helper's capability bounding set adds only CAP_SETUID and CAP_SETGID for
 this drop in privileges.
 
 When a logged-in session is locked, GNOME disables notification banners in the
-unlock-dialog session mode. The Ammonite Link extension therefore stays enabled
+unlock-dialog session mode. The Chain Link extension therefore stays enabled
 in unlock-dialog mode and places the same read-only label in the screen shield,
 above the lock screen. It removes the label when the request ends. Clipboard
 changes made while locked are not recorded.
@@ -274,7 +274,7 @@ power button. No click or key is required to accept. Decline and Block are
 optional actions, and a timeout declines the request.
 
 The user can decline or block from the initiating computer, or with
-Ammonite Link's command line on either side:
+Chain Link's command line on either side:
 
     ammonite-link ctl decline [REQUEST]
     ammonite-link ctl block [REQUEST]
@@ -596,7 +596,7 @@ side follows when doclog is packaged.
 ### Interface: host search export, version 1
 
 doclog will ship as an Ammonite package replacing Ubuntu's search daemons.
-Ammonite Link therefore has no search provider of its own. ammonite-linkd writes
+Chain Link therefore has no search provider of its own. ammonite-linkd writes
 one file and doclog's provider reads it. Neither side links against the other,
 and doclog never reads ~/.ssh.
 
@@ -661,7 +661,7 @@ source manifest from doclog's design (#97) at
     activate = ["ammonite-link", "/usr/bin/ammonite-link"]
     placement = "before-files"
 
-Ammonite Link works without doclog.
+Chain Link works without doclog.
 
 ## 16. Implementation notes for #82
 
@@ -737,3 +737,15 @@ Per-machine SSH Certificate Authorities eliminate SSH passwords and TOFU prompts
 - **No plain authorized_keys:** `sshd_config.d/50-ammonite-link.conf` configures `TrustedUserCAKeys`, `AuthorizedPrincipalsFile /etc/ammonite-link/ssh/principals/%u`, `RevokedKeys /etc/ammonite-link/ssh/revoked_keys`, and `HostCertificate`. Each side adds a scoped `@cert-authority` line in `~/.ssh/known_hosts` and a managed `Host` block in `~/.ssh/config`.
 - **Renewal & revocation:** `First::Open` accepts authenticated connections from any IP (including VPN). A background task renews user and host certs before expiry. Unpairing or revoking removes the principal and adds the peer's public key to the KRL (`RevokedKeys`) so unexpired certs fail immediately.
 - **Password hardening:** After a passwordless cert login to a linked peer is verified (`ssh -o BatchMode=yes`), the helper installs `/etc/ssh/sshd_config.d/60-ammonite-link-nopass.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`), validated with `sshd -t` before `systemctl reload ssh`. Recovery: local console or `ammonite-link ctl ssh-passwords on`.
+
+## Chain Link top-panel menu
+
+The GNOME Shell extension adds a **Chain Link** menu to the top panel, with an item that opens the Chain Link app. It replaces the earlier Wake submenu. The list contains every host shown by `ammonite-link ctl hosts` and every computer discovered through Avahi as `_ammonite-link._tcp`. Entries are combined only when they share a Link identity or a recorded SSH host key (including hashed known_hosts entries), never merely because their names or IP addresses match. Each row says whether the computer is paired. The list refreshes when the menu opens and otherwise stays still.
+
+Wake runs the existing background Wake-on-LAN retries and works for an unpaired computer when its MAC address is known. **Pair** starts the normal pairing process for an unpaired discovered computer.
+
+Power down requires local confirmation and reports the result as a desktop notification. It is never offered for the local computer. It is enabled only for a paired computer with a current Link SSH user certificate. The daemon connects using that certificate with `BatchMode=yes`, public-key authentication only, and strict host-key checking. It requests `/usr/bin/ammonite-linkd --remote-poweroff <local-link-id>`. A restricted peer's existing forced relay recognizes only this exact additional request and uses the peer identity fixed by sshd; other relay traffic is unchanged.
+
+On the receiving computer, the remote command calls `PowerOff` on the root helper `ammonite-link-powerkey`. The helper identifies the calling user from D-Bus and requires that user's root-owned principals file to list the peer. Unpairing removes that entry and therefore revokes this permission. The helper then runs only `/usr/bin/systemctl --no-ask-password --no-block poweroff` after a short delay so that the acknowledgement can return. No unrestricted sudo permission or broad polkit rule is added, and existing pairings need no migration after both computers are upgraded. The helper's test mode records the request without powering off.
+
+Power-button pairing prompts use the `chain-link-power-prompt` CSS class, which draws a 3px red (#e01b24) border around that notification, its notification-list entry, the persistent overlay (also shown on the lock screen), and the app's pairing dialog. Other notifications are unchanged. The GDM greeter receives a standard freedesktop notification, and the extension is not enabled in the greeter, so that greeter notification cannot be given this border.

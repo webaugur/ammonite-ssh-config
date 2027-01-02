@@ -1,5 +1,5 @@
 [Unit]
-Description=Ammonite Link power-button confirmation helper
+Description=Chain Link power-button confirmation helper
 
 [Service]
 Type=dbus

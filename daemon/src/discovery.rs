@@ -32,7 +32,7 @@ pub fn clean(s: &str, max: usize) -> String {
 }
 
 pub fn txt(p: &Peer) -> Vec<Vec<u8>> {
-    [
+    let mut out: Vec<Vec<u8>> = [
         format!("v={}", p.version),
         format!("id={}", p.id),
         format!("name={}", clean(&p.name, 48)),
@@ -41,7 +41,24 @@ pub fn txt(p: &Peer) -> Vec<Vec<u8>> {
     ]
     .into_iter()
     .map(String::into_bytes)
-    .collect()
+    .collect();
+    if !p.ssh_host_key.is_empty() && p.ssh_host_key.len() < 120 {
+        out.push(format!("hk={}", p.ssh_host_key).into_bytes());
+    }
+    out
+}
+
+fn host_key(s: &str) -> String {
+    let f: Vec<&str> = s.split(' ').collect();
+    if f.len() == 2
+        && f[0] == "ssh-ed25519"
+        && s.len() < 120
+        && f[1].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    {
+        s.to_string()
+    } else {
+        String::new()
+    }
 }
 
 pub fn parse(records: &[Vec<u8>], host: &str, address: &str, port: u16) -> Option<Peer> {
@@ -86,6 +103,7 @@ pub fn parse(records: &[Vec<u8>], host: &str, address: &str, port: u16) -> Optio
         version,
         caps,
         fingerprint: fp,
+        ssh_host_key: m.get("hk").map(|s| host_key(s)).unwrap_or_default(),
     })
 }
 
@@ -314,6 +332,7 @@ mod tests {
             version: 1,
             caps: vec!["clipboard".into()],
             fingerprint: "abcd".into(),
+            ..Default::default()
         };
         assert_eq!(parse(&txt(&p), "lab.local", "10.0.0.2", 9), Some(p));
         let bad: Vec<Vec<u8>> = ["v=1", "id=../x", "fp=ab"]

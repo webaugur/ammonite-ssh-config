@@ -590,7 +590,7 @@ impl CaPaths {
     }
 
     pub fn render_main_dropin(&self) -> String {
-        let mut s = String::from("# Managed by Ammonite Link\n");
+        let mut s = String::from("# Managed by Chain Link\n");
         s.push_str(&format!(
             "TrustedUserCAKeys {}\n",
             self.trusted_user_ca_keys().display()
@@ -639,7 +639,7 @@ impl CaPaths {
             }
         } else {
             let body = concat!(
-                "# Managed by Ammonite Link.\n",
+                "# Managed by Chain Link.\n",
                 "# Recovery: log in at the local console, or run: ammonite-link ctl ssh-passwords on\n",
                 "PasswordAuthentication no\n",
                 "KbdInteractiveAuthentication no\n",

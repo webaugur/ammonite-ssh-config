@@ -1,5 +1,5 @@
 [Unit]
-Description=Ammonite Link user daemon
+Description=Chain Link user daemon
 # Runs with or without a desktop session.
 ConditionUser=!@system
 

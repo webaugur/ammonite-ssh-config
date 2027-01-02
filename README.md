@@ -1,9 +1,9 @@
-# Ammonite Link
+# Chain Link
 
-Ammonite Link is the host-sharing app growing out of ammonite-ssh-config. See [docs/DESIGN.md](docs/DESIGN.md).
+Chain Link is packaged as **ammonite-link**. It is the host-sharing app growing out of ammonite-ssh-config. See [docs/DESIGN.md](docs/DESIGN.md).
 
 - `daemon/`: ammonite-linkd, a user daemon on the session bus (com.webaugur.AmmoniteLink.Daemon).
-- `extension/`: GNOME Shell 50 clipboard history. Super+Shift+V opens it.
+- `extension/`: GNOME Shell 50 clipboard history and the **Chain Link** top-panel menu. Super+Shift+V opens clipboard history. The Chain Link menu lists configured and discovered machines, lets you wake them or power down paired machines, and opens the app.
 - History is stored in `~/.local/share/ammonite-link/clipboard`. The host search export for doclog is `~/.local/share/ammonite-link/search-hosts.json`.
 - `ammonite-link --host ID` opens the Hosts page with that host selected.
 
@@ -15,7 +15,7 @@ Ammonite Link is the host-sharing app growing out of ammonite-ssh-config. See [d
 ## SSH key management
 
 SSH key manager for the Ammonite desktop, written in Rust with GTK4 and libadwaita.
-It appears in the app grid as **Ammonite Link**.
+It appears in the app grid as **Chain Link**.
 
 ## Features
 

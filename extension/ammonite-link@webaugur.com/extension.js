@@ -8,6 +8,8 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import * as MessageList from 'resource:///org/gnome/shell/ui/messageList.js';
+import {ChainLinkMenu} from './chainLink.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -42,6 +44,8 @@ export default class AmmoniteLinkExtension extends Extension {
         this._timers = {};
         this._entries = [];
         this._build();
+        this._chain = new ChainLinkMenu();
+        this._installPromptStyles();
         this._ownerId = this._selection.connect('owner-changed', (_s, type, source) => this._ownerChanged(type, source));
         this._signalId = Gio.DBus.session.signal_subscribe(NAME, IFACE, 'Changed', PATH, null,
             Gio.DBusSignalFlags.NONE, () => {
@@ -81,14 +85,51 @@ export default class AmmoniteLinkExtension extends Extension {
         }, LINK);
     }
 
+    _installPromptStyles() {
+        const tray = Main.messageTray;
+        const group = MessageList.NotificationMessageGroup.prototype;
+        const hadOwn = Object.prototype.hasOwnProperty.call(tray, '_showNotification');
+        const show = tray._showNotification;
+        const add = group._addNotification;
+        const ext = this;
+        const styleBanner = function (...args) {
+            const result = show.apply(this, args);
+            const banner = this._banner;
+            if (banner?.notification?.chainLinkPowerPrompt)
+                banner.add_style_class_name('chain-link-power-prompt');
+            return result;
+        };
+        const styleList = function (notification, ...args) {
+            const result = add.call(this, notification, ...args);
+            if (notification?.chainLinkPowerPrompt)
+                this._notificationToMessage?.get(notification)?.add_style_class_name('chain-link-power-prompt');
+            return result;
+        };
+        tray._showNotification = styleBanner;
+        if (add)
+            group._addNotification = styleList;
+        this._removePromptStyles = () => {
+            if (tray._showNotification === styleBanner) {
+                if (hadOwn)
+                    tray._showNotification = show;
+                else
+                    delete tray._showNotification;
+            }
+            if (add && group._addNotification === styleList)
+                group._addNotification = add;
+            ext._removePromptStyles = null;
+        };
+    }
+
     _showPrompt(p) {
         this._dropPrompt();
-        const source = new MessageTray.Source({title: 'Ammonite Link', iconName: 'computer-symbolic'});
+        const source = new MessageTray.Source({title: 'Chain Link', iconName: 'computer-symbolic'});
         Main.messageTray.add(source);
         const n = new MessageTray.Notification({
             source, title: p.title, body: p.body, useBodyMarkup: false,
             urgency: MessageTray.Urgency.CRITICAL, isTransient: false,
         });
+        n.chainLinkPowerPrompt = p.method === 'button';
         const act = op => this._call('Call', new GLib.Variant('(ss)', [op, JSON.stringify({request: p.request})]), null, LINK);
         n.addAction('Decline', () => act('decline'));
         n.addAction('Block This Device', () => act('block'));
@@ -104,6 +145,7 @@ export default class AmmoniteLinkExtension extends Extension {
         const overlay = new St.Label({
             text: p.title + '\n' + p.body,
             reactive: false,
+            style_class: p.method === 'button' ? 'chain-link-power-prompt' : '',
             style: 'background-color: rgba(30, 30, 30, 0.96); color: #ffffff; ' +
                 'border-radius: 12px; padding: 20px; font-size: 20px; text-align: center;',
         });
@@ -157,6 +199,9 @@ export default class AmmoniteLinkExtension extends Extension {
 
     disable() {
         this._dropPrompt();
+        this._removePromptStyles?.();
+        this._chain?.destroy();
+        this._chain = null;
         Gio.bus_unwatch_name(this._watch);
         for (const id of this._subs)
             Gio.DBus.session.signal_unsubscribe(id);
@@ -332,7 +377,7 @@ export default class AmmoniteLinkExtension extends Extension {
             this._clear.setSensitive(!!reply);
             if (!reply) {
                 this._entries = [];
-                this._message('Ammonite Link is not running');
+                this._message('Chain Link is not running');
                 return;
             }
             const [json, paused] = reply.deepUnpack();

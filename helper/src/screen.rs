@@ -184,14 +184,14 @@ pub fn notify_child(uid: u32, secs: u32) -> crate::Result<()> {
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
     let text = decode_line(&line).ok_or("Bad screen prompt.")?;
-    let (title, body) = text.split_once('\n').unwrap_or(("Ammonite Link", &text));
+    let (title, body) = text.split_once('\n').unwrap_or(("Chain Link", &text));
     let addr = format!("unix:path=/run/user/{uid}/bus");
     let c = crate::bus::connect(&addr)?;
     let mut hints: HashMap<String, Variant> = HashMap::new();
     hints.insert("urgency".into(), 2u8.to_variant());
     hints.insert("resident".into(), true.to_variant());
     let args = (
-        "Ammonite Link",
+        "Chain Link",
         0u32,
         "network-workgroup-symbolic",
         title,

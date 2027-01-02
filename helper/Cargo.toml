@@ -1,8 +1,8 @@
 [package]
 name = "ammonite-link-powerkey"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
-description = "Ammonite Link power-button confirmation helper"
+description = "Chain Link power-button confirmation helper"
 license = "GPL-3.0-or-later"
 
 [dependencies]

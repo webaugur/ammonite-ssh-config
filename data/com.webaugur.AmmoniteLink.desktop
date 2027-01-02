@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Ammonite Link
+Name=Chain Link
 GenericName=Host and SSH Key Manager
 Comment=Manage hosts and SSH keys
 Exec=/usr/bin/ammonite-link
