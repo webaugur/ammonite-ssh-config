@@ -105,6 +105,7 @@ pub struct Manager {
     ptyxis_started: AtomicBool,
     shares_started: AtomicBool,
     pending_share: Mutex<Option<String>>,
+    audio: audio::AudioState,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,6 +221,7 @@ impl Manager {
             ptyxis_started: AtomicBool::new(false),
             shares_started: AtomicBool::new(false),
             pending_share: Mutex::new(None),
+            audio: Default::default(),
             inner: Mutex::new(Inner {
                 set,
                 peers: vec![],
@@ -1451,6 +1453,13 @@ impl Manager {
     }
 
     fn set_feature(&self, id: &str, f: &str, v: &str) -> Result<()> {
+        if f == "audio" {
+            if !matches!(v, "on" | "off" | "true" | "false") {
+                return Err("Use on or off.".into());
+            }
+            self.audio_setting(id, Some(v == "on" || v == "true"))?;
+            return Ok(());
+        }
         if f == "edge" {
             self.set_edge(id, v)?;
             self.clear_refusal(&self.by_host(id)?.1.peer_id);
@@ -1670,6 +1679,13 @@ impl Manager {
                 self.unpair(&s("host"))?;
                 self.apply();
             }
+            "audio" => {
+                let on = match a.get("on") {
+                    Some(_) => Some(b()?),
+                    None => None,
+                };
+                return self.audio_setting(&s("host"), on);
+            }
             "share" => {
                 let offer = a.get("offer").and_then(|v| v.as_str());
                 return self.share_setting(&s("host"), offer);
@@ -1763,6 +1779,8 @@ pub use menu::remote_poweroff;
 mod ptyxis;
 #[path = "manager_shares.rs"]
 mod shares;
+#[path = "manager_audio.rs"]
+mod audio;
 #[path = "manager_input.rs"]
 mod imp;
 

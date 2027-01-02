@@ -2,7 +2,7 @@
 use super::*;
 use crate::linkctl;
 use ammonite_ssh_config::hosts::Host;
-use ammonite_ssh_config::link::{cap_label, Audio, Edge, Pairing, Peer, Status, Transport, CAPS};
+use ammonite_ssh_config::link::{cap_label, Edge, Pairing, Peer, Status, Transport, CAPS};
 use serde_json::{json, Value};
 
 pub(super) struct LinkUi {
@@ -564,12 +564,13 @@ impl Ui {
             let on = match c {
                 "input" => l.sharing.input,
                 "clipboard" => l.sharing.clipboard,
-                "audio" => l.sharing.audio != Audio::Off,
+                "audio" => l.extra.get("audio_link").and_then(|v| v.as_str()) == Some("on"),
                 "screen" => l.sharing.screen,
                 _ => l.sharing.remote_workspace,
             };
-            let ready = avail.iter().any(|a| a == c);
-            let granted = l.granted.iter().any(|g| g == c);
+            // Audio is a local choice made after pairing; it needs no pairing grant.
+            let ready = c == "audio" || avail.iter().any(|a| a == c);
+            let granted = c == "audio" || l.granted.iter().any(|g| g == c);
             let role = if l.input_control {
                 format!("Control {} from this computer", h.name)
             } else {
@@ -583,6 +584,8 @@ impl Ui {
                 "Not approved when pairing"
             } else if c == "input" {
                 role.as_str()
+            } else if c == "audio" {
+                "Use its speakers and microphone on this computer (off by default)"
             } else {
                 ""
             };

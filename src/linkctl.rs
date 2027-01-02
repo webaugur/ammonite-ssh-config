@@ -68,6 +68,7 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl ssh-restrict HOST on|off
   ammonite-link ctl ssh-passwords on|off
   ammonite-link ctl share HOST [public|documents|both|none]
+  ammonite-link ctl audio HOST [on|off]
   ammonite-link ctl unpair HOST";
 
 pub fn main(args: &[String]) -> i32 {
@@ -222,6 +223,8 @@ fn run(args: &[String]) -> Result<(), String> {
             call("set", json!({"host": h, "feature": "ssh-restrict", "value": on}))?
         }
         ["ssh-passwords", v] => call("ssh_passwords", json!({"on": onoff(v)?}))?,
+        ["audio", h] => call("audio", json!({"host": h}))?,
+        ["audio", h, v] => call("audio", json!({"host": h, "on": onoff(v)?}))?,
         ["share", h] => call("share", json!({"host": h}))?,
         ["share", h, v] => call("share", json!({"host": h, "offer": v}))?,
         [op @ ("ping" | "unpair"), h] => call(op, json!({"host": h}))?,

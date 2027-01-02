@@ -413,6 +413,7 @@ fn run() -> Result<()> {
     {
         state.link.start_ptyxis();
         state.link.start_shares();
+        state.link.start_audio();
     }
     if let Err(err) = state.refresh(&conn) {
         eprintln!("Cannot export hosts: {err}");
