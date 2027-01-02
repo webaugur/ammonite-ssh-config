@@ -679,7 +679,7 @@ impl Manager {
             return None;
         }
         let l = m.paired()?.link.as_ref()?;
-        let data = std::fs::read(self.ptyxis_path()).ok()?;
+        let data = std::fs::read(self.cfg.data.join("ptyxis-profiles.json")).ok()?;
         let v: Value = serde_json::from_slice(&data).ok()?;
         if v.get("enabled").and_then(Value::as_bool) == Some(false) {
             return None;
@@ -696,10 +696,6 @@ impl Manager {
         let dir = self.cfg.store.dir();
         let mut out = Vec::new();
         for m in &list {
-            let h = m
-                .paired()
-                .or_else(|| m.hosts.iter().find(|h| h.source != Source::Avahi))
-                .unwrap_or_else(|| m.primary());
             let reason = m.power_reason(dir);
             let terminal = self.terminal_profile(m);
             out.push(json!({
