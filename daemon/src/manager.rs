@@ -821,7 +821,7 @@ impl Manager {
     }
 
     fn outgoing(
-        &self,
+        self: &Arc<Self>,
         sa: SocketAddr,
         fp: &str,
         caps: Vec<String>,

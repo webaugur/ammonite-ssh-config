@@ -76,8 +76,9 @@ impl Manager {
         if let Some(id) = peer_id_hint {
             push(format!("ammonite-link-{id}"));
         }
+        drop(push);
         if p.is_empty() {
-            push("localhost".into());
+            p.push("localhost".into());
         }
         p
     }
