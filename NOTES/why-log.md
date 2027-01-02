@@ -71,3 +71,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#124, #115): Exchanged each paired host's full principal list during pairing and renewal, including peers' custom SSH aliases. Used that list for the host certificate, managed SSH config and @cert-authority entry; poll for address changes every 30 seconds and synchronize after daemon startup. Collapsed ctl hosts entries by Link identity, SSH host key, authenticated advertised names and explicit SSH Host alias groups.
 
 - 2027-01-01 (Indiana, webaugur/ammonite#125): Preserved Wake-on-LAN MAC comments when rewriting managed SSH Host blocks.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#123, #124, #115, #125): Published Chain Link ammonite-link 0.5.4-1 and transitional ammonite-ssh-config 0.5.4-1 (source f765f97, gh-pages bc15477ea). Offline systemd verification reproduced the old cycle; fixed units passed without a cycle. 76 workspace tests passed in sandbox-gui. 178 debs, all 176 earlier ones kept; signatures good. Two pushes failed with HTTP 401; one-time http.postBuffer=16777216 succeeded.
