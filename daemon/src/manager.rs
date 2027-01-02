@@ -1042,12 +1042,13 @@ impl Manager {
                     });
                     return Ok(Err(()));
                 }
-                _ => {
+                Ok(Ctl::Decline) => {
                     let _ = w.send(&Msg::Refused {
                         why: "declined".into(),
                     });
                     return Ok(Err(()));
                 }
+                _ => return Ok(Err(())),
             }
             if Instant::now() > end {
                 return Err(proto::refused("timeout"));

@@ -52,3 +52,4 @@
 
 - 2027-01-01 (Indiana, webaugur/ammonite#119): 0.5.2-1. The root helper's ProtectSystem=strict prevented CA writes even though the daemon used SshCa1; allow only the CA and sshd drop-in directories and roll back failed pairings. Retry extension attachment after the startup race, send prompts to every channel including GDM and the lock screen, and hold all power-button grabs briefly after release. Added PIN redaction for the PIN title, which also contains the PIN.
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Fixed compilation of the GDM prompt: borrow the D-Bus connection and import ToVariant.
+- 2027-01-01 (Indiana, webaugur/ammonite#119): Preserve the original cancellation result and shorter cooldown when the initiator cancels; send a declined message only for explicit decline or block.
