@@ -471,7 +471,7 @@ impl Service {
             r.push(Instant::now());
         }
         let caller = call(
-            c,
+            &c,
             "org.freedesktop.DBus",
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",

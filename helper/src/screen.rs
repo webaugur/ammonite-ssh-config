@@ -172,6 +172,7 @@ pub fn finish(shown: Vec<Shown>) {
 
 /// Runs as the greeter user. Shows the prompt until the parent closes stdin.
 pub fn notify_child(uid: u32, secs: u32) -> crate::Result<()> {
+    use gio::glib::prelude::ToVariant;
     use gio::glib::Variant;
     use std::collections::HashMap;
 
