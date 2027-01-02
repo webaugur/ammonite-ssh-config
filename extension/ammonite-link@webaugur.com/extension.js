@@ -112,7 +112,7 @@ export default class AmmoniteLinkExtension extends Extension {
         if (monitor) {
             const width = Math.min(720, Math.max(240, monitor.width - 80));
             overlay.set_width(width);
-            overlay.set_position(monitor.x + Math.round((monitor.width - width) / 2), monitor.y + 70);
+            overlay.set_position(monitor.x + Math.round((monitor.width - width) / 2), monitor.y + Math.max(70, Math.round(monitor.height * 0.4)));
         }
         const place = () => {
             const lm = Main.layoutManager;

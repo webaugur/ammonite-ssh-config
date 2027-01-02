@@ -54,3 +54,4 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Fixed compilation of the GDM prompt: borrow the D-Bus connection and import ToVariant.
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Preserve the original cancellation result and shorter cooldown when the initiator cancels; send a declined message only for explicit decline or block.
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Do not destroy a pairing notification again when GNOME already destroyed it; the sandboxed shell test reported this after Decline.
+- 2027-01-01 (Indiana, webaugur/ammonite#119): Move the persistent pairing label below the notification banner after the sandbox screenshot showed that the two overlapped.
