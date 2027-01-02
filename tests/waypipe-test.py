@@ -384,7 +384,8 @@ os.execv("/usr/bin/ssh", ["/usr/bin/ssh", "-F", {str(S / "config")!r}] + args)
 
     passthrough = [
         ["unpaired"],
-        ["thumper", "hostname"],
+        ["unpaired", "hostname"],
+        ["thumper", "-T"],
         ["-T", "thumper"],
         ["thumper", "-T"],
         ["-o", "BatchMode=yes", "thumper"],
@@ -450,6 +451,26 @@ os.execv("/usr/bin/ssh", ["/usr/bin/ssh", "-F", {str(S / "config")!r}] + args)
                  ["-t", "thumper"], ["--", "thumper"]):
         st, got, out = run_record(args)
         check("forwards " + shlex.join(args), len(got) == 1 and forwarded(got[0]), f"{st} {got} {out}")
+
+    def forwarded_command(c):
+        return (len(c) >= 5 and "-R" in c[:2] and c[-2] == "--"
+                and "dbus-run-session" in c[-1] and "--no-gpu" in c[-1])
+
+    for args in (["thumper", "hostname"], ["thumper", "gnome-text-editor"],
+                 ["-t", "thumper", "top"], ["--", "thumper", "ls", "-l"],
+                 ["-t", "--", "Thumper", "printf", "a b"]):
+        st, got, out = run_record(args)
+        check("forwards command " + shlex.join(args),
+              len(got) == 1 and forwarded_command(got[0]), f"{st} {got} {out}")
+
+    for args in (["-T", "thumper", "hostname"], ["-N", "thumper", "hostname"],
+                 ["-o", "BatchMode=yes", "thumper", "hostname"],
+                 ["-p", "22", "thumper", "hostname"], ["user@thumper", "hostname"]):
+        st, got, out = run_record(args)
+        check("command passthrough " + shlex.join(args), st == 37 and got == [args], f"{st} {got} {out}")
+    st, got, out = run_record(["thumper", "hostname"], tty=False)
+    check("command passthrough when stdin is not a terminal",
+          st == 37 and got == [["thumper", "hostname"]], f"{st} {got} {out}")
 
     # An existing single-instance application on the simulated remote desktop bus.
     app_env = dict(env, GDK_BACKEND="wayland", GSK_RENDERER="cairo",
@@ -535,6 +556,28 @@ os.execv("/usr/bin/ssh", ["/usr/bin/ssh", "-F", {str(S / "config")!r}] + args)
     interactive("missing waypipe wrapper", [shim, "thumper"], fallback=True)
     interactive("missing waypipe terminal", terminal, fallback=True)
     install()
+
+    # Interactive remote command through the wrapper: forwarded display, private bus.
+    probe_script = write(remote / "cl-probe.py",
+        "import os, json" + chr(10) + "print(" + repr("CLPROBE ") + " + json.dumps({k: os.environ.get(k) "
+        "for k in (" + repr("WAYLAND_DISPLAY") + ", " + repr("DISPLAY") + ", " + repr("DBUS_SESSION_BUS_ADDRESS") + ", " + repr("AMMONITE_LINK_FORWARDED") + ")}))" + chr(10), 0o755)
+    probe = "python3 " + str(remote / "cl-probe.py")
+    s = Session([shim, "thumper", probe], env)
+    s.expect("CLPROBE ", 20)
+    st = s.finish(15)
+    text = s.text()
+    s.close()
+    line = next((l for l in text.splitlines() if l.startswith("CLPROBE ")), "")
+    try:
+        info = json.loads(line[len("CLPROBE "):])
+    except ValueError:
+        info = {}
+    check("interactive command gets forwarded display and private D-Bus",
+          info.get("AMMONITE_LINK_FORWARDED") == "1"
+          and (info.get("WAYLAND_DISPLAY") or "").startswith("wayland-")
+          and info.get("DISPLAY") is None
+          and info.get("DBUS_SESSION_BUS_ADDRESS") not in (None, "", os.environ["DBUS_SESSION_BUS_ADDRESS"]),
+          json.dumps(info) + chr(10) + text)
 
     # Actual noninteractive SSH command.
     r = subprocess.run([shim, "thumper", "printf", "CL_COMMAND"], env=env,

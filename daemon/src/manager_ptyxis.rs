@@ -365,7 +365,7 @@ impl Manager {
                 .symlink_metadata()
                 .is_err()
             {
-                format!("waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh {alias}")
+                format!("waypipe --no-gpu --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh {alias}")
             } else {
                 format!("ssh {alias}")
             };
@@ -492,7 +492,7 @@ impl Manager {
         assert_eq!(
             p.profile(&uuid).string("custom-command").as_str(),
             format!(
-                "waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-{peer}"
+                "waypipe --no-gpu --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-{peer}"
             )
         );
 
@@ -523,7 +523,7 @@ impl Manager {
         assert_eq!(
             p.profile(&uuid).string("custom-command").as_str(),
             format!(
-                "waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-{peer}"
+                "waypipe --no-gpu --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-{peer}"
             )
         );
 

@@ -31,6 +31,27 @@ OUTER = (
     'exec "$cl_wp" "$@" /bin/sh -c "$cl_inner" chain-link'
 ).replace("LOGINSHELL", "$" + "{SHELL:-/bin/sh}")
 
+CMD_INNER = (
+    'unset DISPLAY WAYLAND_SOCKET; '
+    'XDG_SESSION_TYPE=wayland; export XDG_SESSION_TYPE; '
+    'AMMONITE_LINK_FORWARDED=1; export AMMONITE_LINK_FORWARDED; '
+    'if [ -x /usr/bin/dbus-run-session ] && [ -x /usr/bin/dbus-daemon ]; then '
+    'exec /usr/bin/dbus-run-session --dbus-daemon=/usr/bin/dbus-daemon -- "${SHELL:-/bin/sh}" -c "$1"; '
+    'fi; '
+    'exec "${SHELL:-/bin/sh}" -c "$1"'
+)
+
+CMD_OUTER = (
+    'if [ -x /usr/bin/waypipe ]; then cl_wp=/usr/bin/waypipe; '
+    'elif command -v waypipe >/dev/null 2>&1; then cl_wp=waypipe; '
+    'else '
+    'echo "Chain Link: waypipe is not installed on the remote machine; running the command over plain SSH." >&2; '
+    'exec "${SHELL:-/bin/sh}" -c "$1"; '
+    'fi; '
+    "cl_inner='" + CMD_INNER + "'; "
+    'exec @WAYPIPE@ /bin/sh -c "$cl_inner" chain-link "$1"'
+)
+
 
 def plain(args):
     os.execv(SSH, [SSH] + args)
@@ -149,10 +170,19 @@ def compatible(alias, match):
 
 
 def split_generated(args):
-    """Recognize waypipe's interactive login command, not explicit remote commands."""
-    if len(args) < 8 or args[0:2] != ["-t", "-R"]:
+    """Recognize waypipe's ssh invocation for a login shell or a remote command.
+
+    Login:   [-t] -R SOCK [-t] [--] ALIAS -- waypipe --login-shell ... server
+    Command: [-t] -R SOCK [-t] [--] ALIAS -- waypipe ... server CMD...
+    Returns (alias, prefix ending in "--", remote server arguments, is_login).
+    """
+    i = 0
+    if i < len(args) and args[i] == "-t":
+        i += 1
+    if len(args) < i + 3 or args[i] != "-R":
         return None
-    i = 3
+    start = i
+    i += 2
     options = []
     while i < len(args) and args[i] in ("-t", "--"):
         options.append(args[i])
@@ -163,9 +193,19 @@ def split_generated(args):
         return None
     alias = args[i]
     rest = args[i + 1:]
-    if len(rest) < 3 or rest[0:3] != ["--", "waypipe", "--login-shell"] or rest[-1] != "server":
+    if len(rest) < 3 or rest[0:2] != ["--", "waypipe"] or "server" not in rest[2:]:
         return None
-    return alias, args[:3] + options + [alias, "--"], rest[2:]
+    server_at = rest.index("server", 2)
+    server = rest[2:server_at + 1]
+    command = rest[server_at + 1:]
+    prefix = args[:start + 2] + options + [alias, "--"]
+    if not command:
+        if start != 1 or "--login-shell" not in server:
+            return None
+        return alias, prefix, server, True, []
+    if "--login-shell" in server:
+        return None
+    return alias, prefix, server, False, command
 
 
 def generated(args):
@@ -173,13 +213,74 @@ def generated(args):
     return parsed[0] if parsed else None
 
 
+def with_no_gpu(server):
+    # waypipe 0.11.0's remote server crashes in NVIDIA EGL/Vulkan (driver 580)
+    # when a GTK client binds linux-dmabuf, dropping the forwarded display.
+    # --no-gpu keeps clients on shared memory and avoids that crash.
+    if "--no-gpu" in server or "-n" in server:
+        return list(server)
+    return [server[0]] + ["--no-gpu"] + list(server[1:])
+
+
 def remote_args(args):
     parsed = split_generated(args)
-    _, prefix, server = parsed
-    remote = list(server[:-1])
-    remote.remove("--login-shell")
-    out = ["/bin/sh", "-c", OUTER, "chain-link", INNER] + remote + ["server"]
+    _, prefix, server, login, command = parsed
+    server = with_no_gpu(server)
+    if login:
+        remote = list(server[:-1])
+        remote.remove("--login-shell")
+        out = ["/bin/sh", "-c", OUTER, "chain-link", INNER] + remote + ["server"]
+    else:
+        # Embed the waypipe server invocation in the script; "$@" stays the command.
+        runner = " ".join(['"$cl_wp"'] + [shlex.quote(a) for a in server])
+        outer = CMD_OUTER.replace("@WAYPIPE@", runner)
+        # ssh runs a remote command through the user shell; keep that behavior.
+        joined = " ".join(command)
+        out = ["/bin/sh", "-c", outer, "chain-link", joined]
     return prefix + [" ".join(shlex.quote(a) for a in out)]
+
+
+def split_user(args):
+    """Classify "ssh [simple opts] HOST [COMMAND...]" typed at a terminal.
+
+    Simple options are any combination of -t and --. Returns (opts, host, command)
+    or None when the invocation must use ordinary SSH.
+    """
+    i = 0
+    opts = []
+    while i < len(args) and args[i] in ("-t", "--"):
+        if args[i] == "--" and "--" in opts:
+            return None
+        opts.append(args[i])
+        i += 1
+        if opts[-1] == "--":
+            break
+    if i >= len(args):
+        return None
+    alias = args[i]
+    if not alias or alias.startswith("-"):
+        return None
+    command = args[i + 1:]
+    if command and not forwardable_command(command):
+        return None
+    return opts, alias, command
+
+
+# Remote commands that belong to file transfer or version control protocols, or
+# that start with an option, are never treated as an application to forward.
+PROTOCOL_COMMANDS = (
+    "git-upload-pack", "git-receive-pack", "git-upload-archive",
+    "rsync", "scp", "sftp", "sftp-server",
+)
+
+
+def forwardable_command(command):
+    first = command[0]
+    if not first or first.startswith("-"):
+        return False
+    # ssh joins remote arguments; git passes one string such as: git-upload-pack 'repo.git'
+    name = os.path.basename(first.split()[0].strip(chr(39) + chr(34)))
+    return name not in PROTOCOL_COMMANDS
 
 
 def have_wayland():
@@ -215,6 +316,9 @@ def main():
         mode = "public-waypipe"
         args = args[1:]
         original = args
+    elif mode == "ssh" and split_generated(args) is not None:
+        # ssh from PATH was called by "waypipe ssh ...".
+        mode = "public-waypipe"
 
     terminal_alias = None
     alias = ""
@@ -228,6 +332,9 @@ def main():
             match = paired(home, alias) if home and enabled(home) else None
             if match is not None and compatible(alias, match):
                 plain(remote_args(args))
+            if not split_generated(args)[3]:
+                # A remote command from a plain "waypipe ssh" keeps its own arguments.
+                plain(original)
             if mode == "terminal":
                 plain([terminal_alias])
             plain(original)
@@ -235,16 +342,11 @@ def main():
 
         if not home or not os.isatty(0) or not os.isatty(1):
             plain(args)
-        if len(args) == 1:
-            alias = args[0]
-        elif len(args) == 2 and args[0] in ("-t", "--"):
-            alias = args[1]
-        elif len(args) == 3 and args[:2] == ["-t", "--"]:
-            alias = args[2]
-        else:
+        user = split_user(args)
+        if user is None:
             plain(args)
-            return
-        if not alias or alias.startswith("-") or not enabled(home) or not have_wayland():
+        opts, alias, command = user
+        if not enabled(home) or not have_wayland():
             plain(args)
         match = paired(home, alias)
         if match is None or not compatible(alias, match):
@@ -261,7 +363,7 @@ def main():
         plain(original)
 
     cmd = (
-        [WAYPIPE, "--ssh-bin", os.path.join(LIB, "waypipe-session")]
+        [WAYPIPE, "--no-gpu", "--ssh-bin", os.path.join(LIB, "waypipe-session")]
         + socket_prefix()
         + ["ssh"]
         + args

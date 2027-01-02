@@ -76,6 +76,7 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Forward Wayland windows for interactive ssh <paired host> <command> as well as login shells; run waypipe with --no-gpu to avoid a waypipe crash in the NVIDIA driver (webaugur/ammonite#128).
   * Automatically forward Wayland windows over interactive SSH to paired machines with waypipe; disable with ammonite-link ctl waypipe off (webaugur/ammonite#128).
   * Add and remove Terminal (Ptyxis) profiles for paired machines; disable with ammonite-link ctl ptyxis off (webaugur/ammonite#126).
   * Remove the ssh.socket ordering that stopped SSH from starting at boot; order Chain Link key generation before sshd itself (webaugur/ammonite#123).

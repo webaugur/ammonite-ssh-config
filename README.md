@@ -14,9 +14,9 @@ Chain Link is packaged as **ammonite-link**. It is the host-sharing app growing 
 
 ## Wayland windows over SSH
 
-From a local Wayland desktop, run `ssh thumper` or open the **🔗 Thumper** profile in Terminal (Ptyxis), where Thumper is a paired machine. Graphical Wayland applications started in that login shell appear on the local screen through waypipe, which ammonite-link installs as a dependency on both machines. Remote commands, file transfers and unpaired hosts use ordinary SSH.
+From a local Wayland desktop, run `ssh thumper` or open the **🔗 Thumper** profile in Terminal (Ptyxis), where Thumper is a paired machine. Graphical Wayland applications started in that login shell, or named directly as in `ssh thumper gnome-text-editor` from a terminal, appear on the local screen through waypipe, which ammonite-link installs as a dependency on both machines. File transfers, git, scripts and unpaired hosts use ordinary SSH.
 
-Forwarding is on by default. Use `ammonite-link ctl waypipe off` to disable it and `ammonite-link ctl waypipe on` to enable it. For a single ordinary connection, use `/usr/bin/ssh thumper`. After upgrading, log out and back in so desktop terminals pick up the SSH wrapper. See [docs/DESIGN.md](docs/DESIGN.md) for details and the private D-Bus session's tradeoffs.
+Chain Link runs waypipe with `--no-gpu`, because waypipe 0.11.0's remote server can crash in the NVIDIA EGL/Vulkan driver when a GTK application uses GPU buffers; applications then use shared memory instead. Forwarding is on by default. Use `ammonite-link ctl waypipe off` to disable it and `ammonite-link ctl waypipe on` to enable it. For a single ordinary connection, use `/usr/bin/ssh thumper`. After upgrading, log out and back in so desktop terminals pick up the SSH wrapper. See [docs/DESIGN.md](docs/DESIGN.md) for details and the private D-Bus session's tradeoffs.
 
 ## SSH key management
 
