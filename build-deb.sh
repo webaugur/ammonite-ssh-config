@@ -56,6 +56,9 @@ for u in ammonite-link-keygen.service ammonite-link-provision.service; do
   install -m 644 "data/$u" "$D/usr/lib/systemd/system/$u"
   ln -s "../$u" "$D/usr/lib/systemd/system/multi-user.target.wants/$u"
 done
+for u in ssh.service sshd@.service; do
+  install -D -m 644 data/ssh-ammonite-link.conf "$D/usr/lib/systemd/system/$u.d/ammonite-link.conf"
+done
 install -d -m 755 "$D/etc/ssh/sshd_config.d"
 install -D -m 644 data/headless.conf "$D/etc/ammonite-link/headless.conf"
 install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
@@ -67,6 +70,8 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Remove the ssh.socket ordering that stopped SSH from starting at boot; order Chain Link key generation before sshd itself (webaugur/ammonite#123).
+  * Reload SSH only when the SSH server is active.
   * Rename the app to Chain Link and add a Chain Link top-panel menu to wake and power down machines (webaugur/ammonite#120).
   * Highlight power-button pairing prompts with a red border.
   * Allow the root helper to write the SSH CA and sshd configuration; roll back failed pairings on both computers.

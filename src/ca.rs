@@ -82,6 +82,38 @@ pub struct CaPaths {
     pub reload_sshd: bool,
 }
 
+/// Reload only a running SSH server. A socket-activated server is inactive
+/// until a connection arrives, and reads the current configuration when it starts.
+fn reload_active_sshd_with(mut run: impl FnMut(&[&str]) -> Option<(bool, String)>) {
+    let mut seen: Vec<String> = Vec::new();
+    for unit in ["ssh.service", "sshd.service"] {
+        let Some((true, info)) = run(&[
+            "show",
+            "--no-pager",
+            "--property=Id,LoadState,ActiveState",
+            unit,
+        ]) else {
+            continue;
+        };
+        let prop = |name: &str| {
+            info.lines()
+                .find_map(|l| l.strip_prefix(name))
+                .unwrap_or("")
+                .trim()
+        };
+        let id = prop("Id=");
+        if prop("LoadState=") != "loaded" || id.is_empty() || seen.iter().any(|s| s == id) {
+            continue;
+        }
+        seen.push(id.to_string());
+        if matches!(prop("ActiveState="), "active" | "reloading") {
+            // Does nothing if the service stops between the check and this call.
+            run(&["--no-ask-password", "try-reload-or-restart", id]);
+            return;
+        }
+    }
+}
+
 impl CaPaths {
     pub fn system() -> Self {
         Self {
@@ -673,21 +705,20 @@ impl CaPaths {
             let err = String::from_utf8_lossy(&check.stderr).trim().to_string();
             return Err(format!("sshd -t rejected configuration: {err}"));
         }
-        let st = Command::new("/usr/bin/systemctl")
-            .args(["reload", "ssh"])
-            .stdin(Stdio::null())
-            .output();
-        match st {
-            Ok(o) if o.status.success() => Ok(()),
-            _ => {
-                // Fallback for systems where the unit is named sshd or inactive.
-                let _ = Command::new("/usr/bin/systemctl")
-                    .args(["reload", "sshd"])
-                    .stdin(Stdio::null())
-                    .status();
-                Ok(())
-            }
-        }
+        reload_active_sshd_with(|args| {
+            Command::new("/usr/bin/systemctl")
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .map(|o| {
+                    (
+                        o.status.success(),
+                        String::from_utf8_lossy(&o.stdout).into_owned(),
+                    )
+                })
+        });
+        Ok(())
     }
 }
 
@@ -1197,5 +1228,54 @@ mod tests {
         assert!(is_lan_ip("::ffff:100.64.1.5".parse().unwrap(), false, "lan_subnets=100.64.0.0/10\n"));
         assert!(is_lan_ip("::ffff:127.0.0.1".parse().unwrap(), true, ""));
         assert!(!is_lan_ip("::ffff:10.0.0.113".parse().unwrap(), true, ""));
+    }
+}
+
+#[cfg(test)]
+mod ssh_reload_tests {
+    use super::reload_active_sshd_with;
+
+    fn calls(ssh: &str, sshd: &str) -> Vec<String> {
+        let mut reloads = Vec::new();
+        reload_active_sshd_with(|args| {
+            if args[0] == "show" {
+                let info = if args[3] == "ssh.service" { ssh } else { sshd };
+                return Some((true, info.to_string()));
+            }
+            reloads.push(args.join(" "));
+            Some((true, String::new()))
+        });
+        reloads
+    }
+
+    #[test]
+    fn reloads_only_running_ssh_server() {
+        let inactive = "Id=ssh.service\nLoadState=loaded\nActiveState=inactive\n";
+        let active = "Id=ssh.service\nLoadState=loaded\nActiveState=active\n";
+        let missing = "Id=ssh.service\nLoadState=not-found\nActiveState=inactive\n";
+        let other = "Id=sshd.service\nLoadState=loaded\nActiveState=active\n";
+        assert!(calls(inactive, inactive).is_empty());
+        assert_eq!(
+            calls(active, active),
+            vec!["--no-ask-password try-reload-or-restart ssh.service"]
+        );
+        assert_eq!(
+            calls(missing, other),
+            vec!["--no-ask-password try-reload-or-restart sshd.service"]
+        );
+    }
+
+    #[test]
+    fn keygen_does_not_order_itself_before_ssh_socket() {
+        let unit = include_str!("../data/ammonite-link-keygen.service");
+        let before: Vec<&str> = unit
+            .lines()
+            .filter_map(|l| l.strip_prefix("Before="))
+            .flat_map(str::split_whitespace)
+            .collect();
+        assert!(!before.iter().any(|u| u.ends_with(".socket")));
+        for service in ["ssh.service", "sshd.service", "sshd@.service"] {
+            assert!(before.contains(&service));
+        }
     }
 }

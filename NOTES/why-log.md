@@ -65,3 +65,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#122): Set disabled Chain Link button actor opacity directly because St ignores CSS opacity.
 
 - 2027-01-01 (Indiana, webaugur/ammonite#120): Published Chain Link as ammonite-link 0.5.3-1 and transitional ammonite-ssh-config 0.5.3-1 (source c8e413a, gh-pages 49d241f61). 71 workspace tests passed and 18 sandboxed GNOME Shell checks passed; 20 real ~/.ssh files unchanged. 176 debs, all 174 earlier ones kept; signatures good.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#123): 0.5.4-1. After a reboot Thumper had no sshd because ammonite-link-keygen.service was ordered before ssh.socket, creating a cycle through basic.target and sockets.target. Removed that ordering and added drop-ins so ssh.service and sshd@.service pull in key generation before starting. Reload SSH only if its server is active.

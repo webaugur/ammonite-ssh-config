@@ -2,7 +2,10 @@
 Description=Generate the Chain Link identity on first boot
 ConditionPathExists=!/var/lib/ammonite-link/fingerprint
 After=local-fs.target sshd-keygen.service
-Before=ssh.service sshd.service ssh.socket systemd-user-sessions.service ammonite-link-provision.service
+# Do not order this service before ssh.socket: sockets start before basic.target,
+# whereas this service and sshd-keygen.service run after basic.target.
+# Ubuntu's ssh.socket activates ssh.service, so sshd still waits for these keys.
+Before=ssh.service sshd.service sshd@.service systemd-user-sessions.service ammonite-link-provision.service
 
 [Service]
 Type=oneshot

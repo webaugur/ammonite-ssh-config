@@ -315,7 +315,11 @@ pairing with an older computer uses the previous end-of-pairing messages.
 ### First-boot identity
 
 ammonite-link-keygen.service is a oneshot ordered after sshd-keygen.service and
-before ssh.service, ssh.socket and user logins. When
+before ssh.service, sshd.service, sshd@.service and user logins. Packaged drop-ins
+for ssh.service and sshd@.service pull it in before sshd starts. It is not ordered
+against ssh.socket, which starts before basic.target; Ubuntu's socket activates
+ssh.service on a connection, and that service waits for key generation. Changes
+to sshd configuration reload the SSH server only when it is active. When
 /var/lib/ammonite-link/fingerprint is missing it generates an identity in that
 root-only directory. ammonite-link-provision.service then moves it into the
 primary account's ~/.ssh/ammonite-link, writing as that user, and deletes the
