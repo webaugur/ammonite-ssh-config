@@ -39,33 +39,10 @@ export class ChainLinkMenu {
         indicator.add_child(panel);
 
         const menu = indicator.menu;
-        menu.box.add_style_class_name('chain-link-menu');
-        menu.addAction('Open Chain Link', () => {
-            menu.close();
-            this._openApp();
-        });
-        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._list = new PopupMenu.PopupMenuSection();
-        const holder = new PopupMenu.PopupMenuSection();
-        const scroll = new St.ScrollView({
-            style_class: 'ammonite-link-scroll',
-            hscrollbar_policy: St.PolicyType.NEVER,
-            vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            overlay_scrollbars: true,
-            x_expand: true,
-        });
-        scroll.set_child(this._list.actor);
-        holder.actor.add_child(scroll);
-        menu.addMenuItem(holder);
-        this._renderMessage('Loading machines…');
-
-        // Refresh only when the user opens the menu, so rows never move by themselves.
-        menu.connect('open-state-changed', (_m, open) => {
-            if (open)
-                this.refresh();
-            else
-                this._hideTooltip();
-        });
+        this._buildContent(menu);
+        this._powerItem = null;
+        this._powerMenu = null;
+        this._powerWatch = 0;
         this._sub = Gio.DBus.session.signal_subscribe(NAME, LINK, 'MenuResult', PATH, null,
             Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _n, v) => {
                 Main.notify('Chain Link', v.deepUnpack()[0]);
@@ -81,7 +58,91 @@ export class ChainLinkMenu {
         this._mode = Main.sessionMode.connect('updated', sync);
         Main.panel.addToStatusArea(CHAIN_ROLE, indicator);
         this._installLegacyWake();
+        // Put Chain Link at the top of the Ammonite power menu when that menu exists;
+        // otherwise keep the separate panel indicator.
+        this._dockTries = 0;
+        this._dockIntoPowerMenu();
         sync();
+    }
+
+    _buildContent(menu) {
+        this._menu = menu;
+        menu.box.add_style_class_name('chain-link-menu');
+        menu.addAction('Open Chain Link', () => {
+            this._closeMenus();
+            this._openApp();
+        });
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._list = new PopupMenu.PopupMenuSection();
+        const holder = new PopupMenu.PopupMenuSection();
+        const scroll = new St.ScrollView({
+            style_class: 'ammonite-link-scroll',
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            overlay_scrollbars: true,
+            x_expand: true,
+        });
+        scroll.set_child(this._list.actor);
+        holder.actor.add_child(scroll);
+        menu.addMenuItem(holder);
+        this._last = null;
+        this._renderMessage('Loading machines…');
+
+        // Refresh only when the user opens the menu, so rows never move by themselves.
+        menu.connect('open-state-changed', (_m, open) => {
+            if (open)
+                this.refresh();
+            else
+                this._hideTooltip();
+        });
+    }
+
+    _closeMenus() {
+        this._menu.close();
+        this._powerMenu?.close();
+    }
+
+    _dockIntoPowerMenu() {
+        const power = Main.panel.statusArea?.['top-menubar-power'];
+        if (!power?.menu) {
+            // The top-menubar extension may enable after this one.
+            if (this._dockTries++ < 30)
+                this._powerWatch = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+                    this._powerWatch = 0;
+                    this._dockIntoPowerMenu();
+                    return GLib.SOURCE_REMOVE;
+                });
+            return;
+        }
+        this._powerMenu = power.menu;
+        this.indicator.container.hide();
+        this._installPowerItem();
+        // The power menu rebuilds its items every time it opens.
+        this._powerOpenId = power.menu.connect('open-state-changed', (_m, open) => {
+            if (open)
+                this._installPowerItem();
+        });
+    }
+
+    _installPowerItem() {
+        const menu = this._powerMenu;
+        if (!menu)
+            return;
+        if (this._powerItem && menu._getMenuItems().includes(this._powerItem)) {
+            if (menu._getMenuItems()[0] !== this._powerItem)
+                menu.moveMenuItem(this._powerItem, 0);
+            return;
+        }
+        const item = new PopupMenu.PopupSubMenuMenuItem('Chain Link', true);
+        item.icon.icon_name = 'network-workgroup-symbolic';
+        item.menu.actor.add_style_class_name('chain-link-menu');
+        this._powerItem = item;
+        this._buildContent(item.menu);
+        item.menu.connect('open-state-changed', (_m, open) => {
+            if (open)
+                this.refresh();
+        });
+        menu.addMenuItem(item, 0);
     }
 
 
@@ -208,7 +269,7 @@ export class ChainLinkMenu {
 
     _showTooltip(actor, text) {
         this._hideTooltip();
-        if (!this.indicator.menu.isOpen)
+        if (!this._menu.isOpen && !this._powerMenu?.isOpen)
             return;
         const tip = new St.Label({text, style_class: 'chain-link-tooltip', reactive: false});
         Main.layoutManager.addTopChrome(tip);
@@ -231,7 +292,7 @@ export class ChainLinkMenu {
     _action(m, kind, enabled, tip, fn) {
         const icons = {wake: 'system-reboot-symbolic', poweroff: 'system-shutdown-symbolic'};
         const labels = {wake: 'Wake', poweroff: 'Power Down', pair: 'Pair'};
-        const label = labels[kind] + ' ' + m.name;
+        const label = kind === 'terminal' ? 'Terminal on ' + m.name : labels[kind] + ' ' + m.name;
         const button = new St.Button({
             style_class: 'chain-link-action',
             accessible_name: tip ? label + ': ' + tip : label,
@@ -240,7 +301,15 @@ export class ChainLinkMenu {
             track_hover: enabled,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        if (icons[kind]) {
+        if (kind === 'terminal') {
+            // Icon only: the terminal emoji, with no words.
+            button.set_child(new St.Label({
+                text: '\u{1F5B3}\uFE0F',
+                style_class: 'chain-link-terminal-icon',
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+            button.add_style_class_name('chain-link-terminal');
+        } else if (icons[kind]) {
             const box = new St.BoxLayout({style_class: 'chain-link-action-box'});
             box.add_child(new St.Icon({icon_name: icons[kind], icon_size: 14}));
             box.add_child(new St.Label({text: labels[kind], y_align: Clutter.ActorAlign.CENTER}));
@@ -305,6 +374,12 @@ export class ChainLinkMenu {
             row.pairButton = pair.button;
             row.add_child(pair.wrapper);
         }
+        if (m.paired && m.terminal_profile) {
+            const term = this._action(m, 'terminal', true, 'Open a terminal on ' + m.name,
+                () => this._openTerminal(m));
+            row.terminalButton = term.button;
+            row.add_child(term.wrapper);
+        }
         const wake = this._action(m, 'wake', !!m.can_wake,
             m.can_wake ? 'Wake ' + m.name + ' with Wake-on-LAN' : 'The MAC address of ' + m.name + ' is unknown.',
             () => this._run('menu_wake', m, {}));
@@ -319,9 +394,25 @@ export class ChainLinkMenu {
         return row;
     }
 
+    _openTerminal(m) {
+        this._hideTooltip();
+        this._closeMenus();
+        const uuid = String(m.terminal_profile ?? '');
+        if (!/^[A-Za-z0-9-]{1,64}$/.test(uuid))
+            return;
+        try {
+            // Ptyxis has no --new-window-with-profile; a new window plus a tab
+            // with the profile gives one window running that profile.
+            Gio.Subprocess.new(['/usr/bin/ptyxis', '--new-window', '--tab-with-profile=' + uuid],
+                Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            Main.notify('Chain Link', errorText(e));
+        }
+    }
+
     _confirm(m) {
         this._hideTooltip();
-        this.indicator.menu.close();
+        this._closeMenus();
         if (this._dialog)
             return;
         const dialog = new ModalDialog.ModalDialog();
@@ -358,7 +449,7 @@ export class ChainLinkMenu {
 
     _run(op, m, extra) {
         this._hideTooltip();
-        this.indicator.menu.close();
+        this._closeMenus();
         this._call(op, {host: m.id, ...extra}, (result, error) => {
             Main.notify('Chain Link', error ?? result.message);
         });
@@ -366,6 +457,18 @@ export class ChainLinkMenu {
 
     destroy() {
         this._removeLegacyWake?.();
+        if (this._powerWatch)
+            GLib.source_remove(this._powerWatch);
+        this._powerWatch = 0;
+        if (this._powerMenu) {
+            try {
+                if (this._powerOpenId)
+                    this._powerMenu.disconnect(this._powerOpenId);
+                this._powerItem?.destroy();
+            } catch (_e) {}
+        }
+        this._powerMenu = null;
+        this._powerItem = null;
         this._cancel.cancel();
         Main.sessionMode.disconnect(this._mode);
         Gio.DBus.session.signal_unsubscribe(this._sub);

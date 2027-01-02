@@ -44,7 +44,15 @@ def until(f, secs=15):
 
 def bus(name):
     path = f"{T}/{name}.bus"
-    spawn(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={path}"], name + ".buslog")
+    # No <servicedir>: D-Bus activation of the installed ammonite-linkd would
+    # claim the daemon name (with the sandbox HOME, whose sharing the test turns
+    # off) before the test daemon starts.
+    conf = f"{T}/{name}.bus.conf"
+    with open(conf, "w") as f:
+        f.write('<busconfig><type>session</type><listen>unix:path=' + path + '</listen>'
+                '<policy context="default"><allow own="*"/><allow send_destination="*"/>'
+                '<allow receive_sender="*"/></policy></busconfig>')
+    spawn(["dbus-daemon", "--nofork", f"--config-file={conf}"], name + ".buslog")
     until(lambda: os.path.exists(path))
     return "unix:path=" + path
 
@@ -164,12 +172,14 @@ def main():
     check(ha and hb, "power button press paired both sides")
     stop(ui)
     ak = read(os.environ["HOME"] + "/.ssh/authorized_keys")
-    check(ak.startswith('restrict,command="/usr/bin/ammonite-linkd --ssh-relay'), "restricted SSH key installed")
+    # Power-button pairing grants SSH shell access by default (DESIGN.md), so the
+    # peer key is a plain key tagged ammonite-link:<peer>, not a restricted relay key.
+    check(ak.strip() != "" and not ak.startswith("restrict,") and " ammonite-link:" in ak, "SSH key installed for shell access after power-button pairing")
     check(a.call("ping", host=ha["host_id"])["reply"] == "ok", "authenticated channel works")
     rpc(a.c, "Clipboard1", "Add", GLib.Variant("(sayas)", ("text/plain", b"from alpha", [])))
     check(until(lambda: "from alpha" in rpc(b.c, "Clipboard1", "List", GLib.Variant("(su)", ("", 10)))[0]), "clipboard synced to the peer")
     out = subprocess.run([UI, "ctl", "hosts"], capture_output=True, text=True).stdout
-    check("paired clipboard=true ssh=false" in out, "CLI lists the paired host")
+    check("paired clipboard=true ssh=true" in out, "CLI lists the paired host")
     ui = spawn([UI, "--host", hb["host_id"]], "ui3.log")
     shot("manage")
     time.sleep(1)

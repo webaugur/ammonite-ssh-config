@@ -625,6 +625,72 @@ impl Manager {
         None
     }
 
+    /// Name shown for a machine in the Chain Link menu. A host saved by its IP
+    /// address (name "10.0.0.30") is shown by the name its peer reported at
+    /// pairing, its discovered name, or a non-address alias, as the Ptyxis
+    /// profile label already does.
+    fn display_name(&self, m: &Machine) -> String {
+        let h = m
+            .paired()
+            .or_else(|| m.hosts.iter().find(|h| h.source != Source::Avahi))
+            .unwrap_or_else(|| m.primary());
+        let is_ip = |n: &str| n.trim().parse::<std::net::IpAddr>().is_ok();
+        if !h.name.trim().is_empty() && !is_ip(&h.name) {
+            return h.name.clone();
+        }
+        if let Some(p) = m.paired() {
+            if let Some(l) = &p.link {
+                let config = std::fs::read_to_string(self.cfg.store.dir().join("config")).unwrap_or_default();
+                let mut aliases = super::ptyxis::managed_aliases(&config, &l.peer_id);
+                for a in p.aliases.iter().chain(m.hosts.iter().flat_map(|x| std::iter::once(&x.name).chain(x.aliases.iter()))) {
+                    if !aliases.contains(a) {
+                        aliases.push(a.clone());
+                    }
+                }
+                let label = super::ptyxis::machine_label(p, l, &aliases);
+                if !label.trim().is_empty() && !is_ip(&label) {
+                    return label;
+                }
+            }
+        }
+        if let Some(peer) = &m.peer {
+            // Avahi instance names carry a " (3b3cabf8)" suffix.
+            let n = peer.name.split(" (").next().unwrap_or("").trim();
+            if !n.is_empty() && !is_ip(n) {
+                return n.to_string();
+            }
+            let n = peer.host.trim().trim_end_matches(".local");
+            if !n.is_empty() && !is_ip(n) {
+                return n.to_string();
+            }
+        }
+        for a in std::iter::once(&h.name).chain(h.aliases.iter()) {
+            let a = a.trim();
+            if !a.is_empty() && !a.contains('.') && !is_ip(a) && !a.starts_with("ammonite-link-") {
+                return a.to_string();
+            }
+        }
+        h.name.clone()
+    }
+
+    /// Ptyxis profile UUID owned by Chain Link for this paired machine, if any.
+    fn terminal_profile(&self, m: &Machine) -> Option<String> {
+        if m.local {
+            return None;
+        }
+        let l = m.paired()?.link.as_ref()?;
+        let data = std::fs::read(self.ptyxis_path()).ok()?;
+        let v: Value = serde_json::from_slice(&data).ok()?;
+        if v.get("enabled").and_then(Value::as_bool) == Some(false) {
+            return None;
+        }
+        let uuid = v.get("owned")?.get(&l.peer_id)?.as_str()?.to_string();
+        if uuid.is_empty() || !uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        std::path::Path::new("/usr/bin/ptyxis").is_file().then_some(uuid)
+    }
+
     pub(super) fn menu_list(&self) -> Result<Value> {
         let (list, _) = self.machines()?;
         let dir = self.cfg.store.dir();
@@ -635,9 +701,11 @@ impl Manager {
                 .or_else(|| m.hosts.iter().find(|h| h.source != Source::Avahi))
                 .unwrap_or_else(|| m.primary());
             let reason = m.power_reason(dir);
+            let terminal = self.terminal_profile(m);
             out.push(json!({
                 "id": m.id,
-                "name": h.name,
+                "name": self.display_name(m),
+                "terminal_profile": terminal,
                 "paired": m.paired().is_some(),
                 "local": m.local,
                 "discovered": m.peer.is_some(),
