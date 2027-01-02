@@ -170,8 +170,14 @@ fn authorization() {
     assert!(authorize(1001, Some(&s), Some(("b", 1001)), || true).is_err());
     s.locked = true;
     assert!(authorize(1000, Some(&s), None, || true).is_err());
-    assert_eq!(authorize_with(1000, Some(&s), Some(("a", 1000)), true, || false), Ok(Mode::Headless("a".into())));
-    assert!(authorize_with(1000, Some(&s), Some(("a", 1000)), false, || true).is_err());
+    assert_eq!(
+        authorize_with(1000, Some(&s), Some(("a", 1000)), true, || false),
+        Ok(Mode::Headless("a".into()))
+    );
+    assert_eq!(
+        authorize_with(1000, Some(&s), Some(("a", 1000)), false, || false),
+        Ok(Mode::Headless("a".into()))
+    );
     assert!(authorize_with(1000, Some(&s), None, true, || true).is_err());
     assert!(authorize(1000, None, None, || true).is_err());
     assert_eq!(
@@ -237,4 +243,88 @@ fn logind_inhibitor_over_dbus() {
     drop(fd);
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     assert_eq!(peer.read(&mut [0u8; 1]).unwrap(), 0);
+}
+
+#[test]
+fn both_power_buttons_remain_grabbed_for_late_duplicate() {
+    let (r, mut first, mut lock) = rig();
+    let (a, mut second) = UnixStream::pair().unwrap();
+
+    struct Two {
+        devs: Mutex<Vec<Box<dyn Grabbed>>>,
+        inner: Rig,
+    }
+    impl Buttons for Two {
+        fn available(&self) -> bool {
+            true
+        }
+        fn grab(&self) -> Result<Vec<Box<dyn Grabbed>>> {
+            self.inner.log.lock().unwrap().push("grab");
+            Ok(std::mem::take(&mut *self.devs.lock().unwrap()))
+        }
+    }
+    impl Inhibitor for Two {
+        fn inhibit(&self) -> Result<OwnedFd> {
+            self.inner.inhibit()
+        }
+    }
+
+    let log = r.log.clone();
+    let first_dev = r.dev.lock().unwrap().take().unwrap();
+    let two = Two {
+        devs: Mutex::new(vec![
+            Box::new(first_dev),
+            Box::new(Fake(File::from(OwnedFd::from(a)), log.clone())),
+        ]),
+        inner: r,
+    };
+    let late = std::thread::spawn(move || {
+        first.write_all(&encode(1, KEY_POWER, 1)).unwrap();
+        first.write_all(&encode(1, KEY_POWER, 0)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !log.lock().unwrap().contains(&"ungrab"),
+            "released before the second device reported the press"
+        );
+        second.write_all(&encode(1, KEY_POWER, 1)).unwrap();
+        second.write_all(&encode(1, KEY_POWER, 0)).unwrap();
+    });
+    let timing = Timing {
+        wait: Duration::from_secs(2),
+        ignore: Duration::ZERO,
+        release: Duration::from_secs(2),
+    };
+    assert_eq!(
+        wait_for_press(&two, &two, timing, &AtomicBool::new(false), || {}).unwrap(),
+        Outcome::Pressed
+    );
+    late.join().unwrap();
+    assert_eq!(
+        *two.inner.log.lock().unwrap(),
+        ["inhibit", "grab", "ungrab", "ungrab"]
+    );
+    lock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(lock.read(&mut [0u8; 1]).unwrap(), 0);
+}
+
+#[test]
+fn failed_grab_refuses_button_pairing_before_prompt() {
+    struct Fail;
+    impl Buttons for Fail {
+        fn available(&self) -> bool {
+            true
+        }
+        fn grab(&self) -> Result<Vec<Box<dyn Grabbed>>> {
+            Err("Cannot grab event1: Device or resource busy".into())
+        }
+    }
+    let (r, _ev, mut lock) = rig();
+    let mut shown = false;
+    let result = wait_for_press(&Fail, &r, t(500, 0), &AtomicBool::new(false), || {
+        shown = true
+    });
+    assert!(result.unwrap_err().contains("Cannot grab event1"));
+    assert!(!shown);
+    lock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(lock.read(&mut [0u8; 1]).unwrap(), 0);
 }

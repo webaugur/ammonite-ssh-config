@@ -54,7 +54,7 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl receive on|off
   ammonite-link ctl pair PEER_OR_ADDRESS [CAPABILITY...]
   ammonite-link ctl pin REQUEST PIN
-  ammonite-link ctl cancel|decline|block REQUEST
+  ammonite-link ctl cancel|decline|block [REQUEST]
   ammonite-link ctl unblock ID
   ammonite-link ctl set HOST input|clipboard|ssh on|off
   ammonite-link ctl input on|off HOST
@@ -195,6 +195,14 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         ["pin", r, p] => call("pin", json!({"request": r, "pin": p}))?,
         [op @ ("cancel" | "decline" | "block"), r] => call(op, json!({"request": r}))?,
+        [op @ ("cancel" | "decline" | "block")] => {
+            let s = status()?;
+            let p = s
+                .pairing
+                .filter(|p| p.active())
+                .ok_or("No pairing is in progress.")?;
+            call(op, json!({"request": p.request}))?
+        }
         ["unblock", id] => call("unblock", json!({"id": id}))?,
         ["set", h, f, v] => call("set", json!({"host": h, "feature": f, "value": v}))?,
         ["input", v, h] => call("set", json!({"host": h, "feature": "input", "value": v}))?,

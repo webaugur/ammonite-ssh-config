@@ -62,6 +62,9 @@ pub struct Material {
     pub host_ca_pub: Option<String>,
     pub user_ssh_key: Option<String>,
     pub addresses: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_error: Option<String>,
+    pub rollback: bool,
 }
 
 /// Certificates exchanged over the authenticated channel after pairing acceptance.

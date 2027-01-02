@@ -7,7 +7,7 @@ use std::collections::HashMap;
 pub const NAME: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
 
-pub fn show(c: &gio::DBusConnection, title: &str, body: &str, secs: u32) -> Option<u32> {
+pub fn show(c: &gio::DBusConnection, title: &str, body: &str, _secs: u32) -> Option<u32> {
     let mut hints: HashMap<String, Variant> = HashMap::new();
     hints.insert("urgency".into(), 2u8.to_variant());
     hints.insert("resident".into(), true.to_variant());
@@ -20,7 +20,8 @@ pub fn show(c: &gio::DBusConnection, title: &str, body: &str, secs: u32) -> Opti
         body,
         actions,
         hints,
-        (secs * 1000) as i32,
+        // Keep the prompt visible until pairing is accepted, declined or expires.
+        0i32,
     )
         .to_variant();
     match bus::call(c, NAME, PATH, NAME, "Notify", Some(args), 3000) {

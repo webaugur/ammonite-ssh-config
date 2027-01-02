@@ -56,6 +56,7 @@ for u in ammonite-link-keygen.service ammonite-link-provision.service; do
   install -m 644 "data/$u" "$D/usr/lib/systemd/system/$u"
   ln -s "../$u" "$D/usr/lib/systemd/system/multi-user.target.wants/$u"
 done
+install -d -m 755 "$D/etc/ssh/sshd_config.d"
 install -D -m 644 data/headless.conf "$D/etc/ammonite-link/headless.conf"
 install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
 install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"
@@ -66,6 +67,9 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Allow the root helper to write the SSH CA and sshd configuration; roll back failed pairings on both computers.
+  * Show every pairing prompt on the desktop, text consoles, GDM login screen and lock screen; retry attaching the GNOME extension.
+  * Hold all power-button devices through repeated press events and report failed grabs.
   * Log incoming pairing requests, drops, confirmation helper results and notification failures (webaugur/ammonite#119).
   * Treat IPv4-mapped IPv6 addresses as their IPv4 addresses in LAN checks.
   * Short-lived SSH certificates (per-machine user/host CAs, automatic 24h renewal, KRL revocation, verified password-auth disable, optional per-host IP restriction).

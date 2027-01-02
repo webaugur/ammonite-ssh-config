@@ -1,6 +1,7 @@
 //! One-shot capture of a physical power-button press.
 pub mod bus;
 pub mod devices;
+pub mod screen;
 
 use std::fs::File;
 use std::io::Read;
@@ -87,6 +88,65 @@ pub fn encode(kind: u16, code: u16, value: i32) -> Vec<u8> {
     b
 }
 
+/// Keep every grab after a press briefly. Firmware can report one physical
+/// press on more than one ACPI power-button device, at slightly different times.
+fn settle(devs: &mut [Box<dyn Grabbed>], release: Duration) {
+    let quiet = Duration::from_millis(750).min(release);
+    let max = Instant::now() + release.max(quiet);
+    let mut until = Instant::now() + quiet;
+    let mut held = std::collections::HashSet::new();
+    loop {
+        let now = Instant::now();
+        if now >= max || (now >= until && held.is_empty()) {
+            break;
+        }
+        let mut fds: Vec<libc::pollfd> = devs
+            .iter_mut()
+            .map(|d| libc::pollfd {
+                fd: d.file().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: fds is a valid array of pollfd.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 50) };
+        if n <= 0 {
+            continue;
+        }
+        for (i, p) in fds.iter().enumerate() {
+            if p.revents == 0 {
+                continue;
+            }
+            let mut buf = [0u8; EVENT * 16];
+            if let Ok(g) = devs[i].file().read(&mut buf) {
+                for ev in buf[..g].chunks_exact(EVENT) {
+                    let (kind, code, value) = decode(ev);
+                    if kind == 1 && code == KEY_POWER {
+                        match value {
+                            1 => {
+                                held.insert(i);
+                                until = Instant::now() + quiet;
+                            }
+                            0 => {
+                                held.remove(&i);
+                                until = Instant::now() + quiet;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        // A closed fake or disconnected device must not spin until the deadline.
+        if fds
+            .iter()
+            .any(|p| p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// Hold the inhibitor and the grabs until a press, the deadline or cancellation.
 /// Everything is released before this returns.
 pub fn wait_for_press(
@@ -108,6 +168,9 @@ pub fn wait_for_press(
     loop {
         let now = Instant::now();
         if down.is_some() && now >= deadline {
+            if devs.len() > 1 {
+                settle(&mut devs, t.release);
+            }
             return Ok(Outcome::Pressed);
         }
         if down.is_none() {
@@ -171,7 +234,12 @@ pub fn wait_for_press(
                             deadline = at + t.release;
                         }
                     }
-                    (Some(d), 0) if d == i => return Ok(Outcome::Pressed),
+                    (Some(d), 0) if d == i => {
+                        if devs.len() > 1 {
+                            settle(&mut devs, t.release);
+                        }
+                        return Ok(Outcome::Pressed);
+                    }
                     _ => {}
                 }
             }
@@ -223,13 +291,13 @@ pub fn authorize(
     authorize_with(caller, active, headless, false, polkit)
 }
 
-/// With a physical power button the primary account may also accept while its
-/// own session is locked: the press itself proves presence.
+/// The primary account may also receive pairing requests while its own
+/// session is locked, as it can on the GDM login screen.
 pub fn authorize_with(
     caller: u32,
     active: Option<&Session>,
     headless: Option<(&str, u32)>,
-    button: bool,
+    _button: bool,
     polkit: impl FnOnce() -> bool,
 ) -> Result<Mode> {
     if let Some(s) = active {
@@ -239,7 +307,9 @@ pub fn authorize_with(
             }
             if s.locked {
                 return match headless {
-                    Some((name, uid)) if button && uid == caller && uid != 0 => Ok(Mode::Headless(name.into())),
+                    Some((name, uid)) if uid == caller && uid != 0 => {
+                        Ok(Mode::Headless(name.into()))
+                    }
                     _ => Err("The screen is locked.".into()),
                 };
             }

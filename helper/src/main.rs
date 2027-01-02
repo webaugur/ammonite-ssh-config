@@ -7,6 +7,11 @@ fn run() -> Result<()> {
     // SAFETY: geteuid has no preconditions.
     let root = unsafe { libc::geteuid() } == 0;
     match args.as_slice() {
+        ["--screen-notify", uid, secs] if !root => {
+            let uid = uid.parse::<u32>().map_err(|_| "Bad uid.")?;
+            let secs = secs.parse::<u32>().map_err(|_| "Bad timeout.")?;
+            ammonite_link_powerkey::screen::notify_child(uid, secs)
+        }
         [] if root => {
             let c = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)
                 .map_err(|e| e.to_string())?;

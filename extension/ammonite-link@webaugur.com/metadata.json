@@ -2,6 +2,10 @@
   "uuid": "ammonite-link@webaugur.com",
   "name": "Ammonite Link",
   "description": "Clipboard history for Ammonite Link, without X11.",
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ],
   "shell-version": [
     "50"
   ],

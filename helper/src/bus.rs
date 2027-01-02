@@ -240,8 +240,12 @@ impl Config {
             clean(text)
         );
         // stderr goes to the journal. A one-time PIN is kept out of it.
-        let logged: Vec<&str> = msg.lines().filter(|l| !l.contains("PIN:")).collect();
-        eprintln!("{}", logged.join("\n"));
+        let public: String = msg
+            .lines()
+            .filter(|l| !l.contains("PIN:") && !l.starts_with("Pairing PIN "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        eprint!("{public}");
         if let Some(r) = &self.test_root {
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
@@ -252,25 +256,39 @@ impl Config {
             }
             return;
         }
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
-            .open("/dev/console")
-        {
-            let _ = f.write_all(format!("\r\n{}", msg.replace('\n', "\r\n")).as_bytes());
+        let terminal = format!("\r\n{}", msg.replace('\n', "\r\n"));
+        for path in crate::screen::console_targets() {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    if let Err(e) = f.write_all(terminal.as_bytes()) {
+                        eprintln!(
+                            "WARN: Cannot write pairing prompt to {}: {e}",
+                            path.display()
+                        );
+                    }
+                }
+                Err(e) => eprintln!(
+                    "WARN: Cannot open {} for pairing prompt: {e}",
+                    path.display()
+                ),
+            }
         }
-        if msg.contains("PIN:") {
-            return; // The PIN is for whoever is at the console only.
-        }
-        if let Ok(mut ch) = std::process::Command::new("/usr/bin/wall")
+        match std::process::Command::new("/usr/bin/wall")
             .args(["-n", "-t", "2"])
             .stdin(std::process::Stdio::piped())
             .spawn()
         {
-            if let Some(mut i) = ch.stdin.take() {
-                let _ = i.write_all(msg.as_bytes());
+            Ok(mut ch) => {
+                if let Some(mut i) = ch.stdin.take() {
+                    let _ = i.write_all(public.as_bytes());
+                }
+                std::thread::spawn(move || ch.wait());
             }
-            std::thread::spawn(move || ch.wait());
+            Err(e) => eprintln!("WARN: Cannot send pairing prompt with wall: {e}"),
         }
     }
 }
@@ -452,6 +470,24 @@ impl Service {
             }
             r.push(Instant::now());
         }
+        let caller = call(
+            c,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixUser",
+            Some((sender,).to_variant()),
+        )
+        .ok()
+        .and_then(|v| v.get::<(u32,)>())
+        .map(|x| x.0);
+        let account = match &mode {
+            Mode::Headless(a) => a.clone(),
+            Mode::Desktop => caller
+                .and_then(|uid| crate::screen::account_for_uid(uid))
+                .map(|a| a.0)
+                .unwrap_or_else(|| "this computer".into()),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         *self.active.borrow_mut() = Some(Active {
             id,
@@ -460,18 +496,31 @@ impl Service {
         });
         let (tx, rx) = mpsc::channel::<Result<Outcome>>();
         let (cfg, conn) = (self.cfg.clone(), c.clone());
+        let screen_conn = c.clone();
         std::thread::spawn(move || {
-            let show = || {
-                if let Mode::Headless(a) = &mode {
-                    cfg.console(a, &prompt);
+            let mut screens = Vec::new();
+            let mut show = || {
+                cfg.console(&account, &prompt);
+                if cfg.test_root.is_none() {
+                    let greeter = match crate::bus::Logind(screen_conn.clone()).active_session() {
+                        Ok(s) => s.filter(|s| s.class == "greeter" && s.uid != 0),
+                        Err(e) => {
+                            eprintln!("WARN: Cannot check for the GDM login screen: {e}");
+                            None
+                        }
+                    };
+                    if let Some(s) = greeter {
+                        screens = crate::screen::start(&prompt, secs, vec![s.uid]);
+                    }
                 }
             };
             let r = if press {
-                wait_for_press(&devs, &Logind(conn), t, &cancel, show)
+                wait_for_press(&devs, &Logind(conn), t, &cancel, &mut show)
             } else {
                 show();
                 Ok(hold(t.wait, &cancel))
             };
+            crate::screen::finish(screens);
             let _ = tx.send(r);
         });
         let (me, inv, sender) = (self.clone(), inv.clone(), sender.to_string());

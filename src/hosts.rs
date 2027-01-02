@@ -266,6 +266,27 @@ impl Store {
         Ok(hosts[i].clone())
     }
 
+    /// Restore the host list entry from before a pairing attempt that failed.
+    pub fn restore_host_after_pairing(
+        &self,
+        current: &Host,
+        previous: Option<&Host>,
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut hosts = self.saved_hosts()?;
+        let id = current.stable_id();
+        let Some(i) = hosts.iter().position(|h| h.stable_id() == id) else {
+            return Ok(());
+        };
+        match previous {
+            Some(p) => hosts[i] = p.clone(),
+            None => {
+                hosts.remove(i);
+            }
+        }
+        self.write_hosts(&hosts)
+    }
+
     /// Change a saved host in place under the store lock.
     pub fn update_host(&self, id: &str, f: impl FnOnce(&mut Host) -> Result<()>) -> Result<Host> {
         let _lock = self.lock()?;

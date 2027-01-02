@@ -266,7 +266,14 @@ fn pin_fallback_headless() {
     a.m.call("pin", &json!({"request": pa.request, "pin": pb.pin}))
         .unwrap();
     wait(&a, "paired");
-    assert!(b.ev.lock().unwrap().is_empty());
+    wait(&b, "paired");
+    for _ in 0..100 {
+        if b.ev.lock().unwrap().iter().any(|e| e == "done") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*b.ev.lock().unwrap(), vec!["prompt", "done"]);
 }
 
 #[test]
@@ -447,4 +454,177 @@ fn pair_exchanges_certs_renews_and_revokes() {
     // Revoke on B -> renewal from A fails and KRL is populated
     mb.call("cert_revoke", &json!({"host": hb.stable_id()})).unwrap();
     assert!(ma.renew_cert_for_host(&ha.stable_id()).is_err());
+}
+
+#[test]
+fn failed_certificate_pairing_rolls_back_on_both_sides() {
+    use crate::ca_client::{CaClient, LocalCa};
+    use ammonite_ssh_config::ca::{CaPaths, CaPublicKeys, SignedCert, UserSignRequest};
+
+    struct Fault {
+        inner: LocalCa,
+        fail: std::sync::atomic::AtomicBool,
+    }
+    impl CaClient for Fault {
+        fn ensure_ca(&self) -> Result<CaPublicKeys> {
+            self.inner.ensure_ca()
+        }
+        fn sign_user_key(&self, req: &UserSignRequest) -> Result<SignedCert> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("Cannot create test CA: simulated failure".into());
+            }
+            self.inner.sign_user_key(req)
+        }
+        fn sign_host_key(&self, p: &[String], v: u64) -> Result<SignedCert> {
+            self.inner.sign_host_key(p, v)
+        }
+        fn set_peer_access(
+            &self,
+            peer: &str,
+            user: &str,
+            shell: bool,
+            enabled: bool,
+            revoke: Option<&str>,
+        ) -> Result<()> {
+            self.inner
+                .set_peer_access(peer, user, shell, enabled, revoke)
+        }
+        fn set_password_auth(&self, enabled: bool) -> Result<()> {
+            self.inner.set_password_auth(enabled)
+        }
+        fn passwords_disabled(&self) -> Result<bool> {
+            self.inner.passwords_disabled()
+        }
+    }
+
+    for failing_side in [0usize, 1usize] {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut cas = Vec::new();
+        let mut nodes = Vec::new();
+        for (i, t) in dirs.iter().enumerate() {
+            let paths = CaPaths::under(t.path());
+            std::fs::create_dir_all(paths.host_key_priv.parent().unwrap()).unwrap();
+            let st = std::process::Command::new("/usr/bin/ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(&paths.host_key_priv)
+                .status()
+                .unwrap();
+            assert!(st.success());
+            let ca = Arc::new(Fault {
+                inner: LocalCa(paths.clone()),
+                fail: std::sync::atomic::AtomicBool::new(i == failing_side),
+            });
+            let f = Arc::new(Fake::default());
+            let data = t.path().join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            let m = Manager::new(
+                Config {
+                    store: Store::new(t.path().join(".ssh")),
+                    data,
+                    name: format!("N{i}"),
+                    host: format!("N{i}"),
+                    bind: ([127, 0, 0, 1], 0).into(),
+                    loopback: true,
+                    avahi: None,
+                    confirmer: Some(f.clone()),
+                    window: 10,
+                    default_on: true,
+                    relay: None,
+                    lan_mouse_cert: None,
+                    input: None,
+                    host_key: paths.host_key_pub.clone(),
+                    ca: Some(ca.clone()),
+                },
+                |_| {},
+            );
+            cas.push((ca, paths));
+            nodes.push((m, f));
+        }
+
+        let pair = || {
+            *nodes[1].1.tx.lock().unwrap() = None;
+            nodes[0]
+                .0
+                .pair(
+                    &format!("127.0.0.1:{}", nodes[1].0.status().port),
+                    vec!["clipboard".into()],
+                )
+                .unwrap();
+            for _ in 0..200 {
+                if nodes[1].1.tx.lock().unwrap().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            nodes[1].1.press();
+        };
+        let wait_state = |wanted: &str| {
+            for _ in 0..300 {
+                if nodes.iter().all(|(m, _)| {
+                    m.status()
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|p| p.state == wanted)
+                }) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            panic!(
+                "side {failing_side}: expected {wanted}: {:?}",
+                nodes
+                    .iter()
+                    .map(|(m, _)| m.status().pairing)
+                    .collect::<Vec<_>>()
+            );
+        };
+
+        pair();
+        wait_state("failed");
+        for i in 0..2 {
+            assert!(nodes[i].0.paired().is_empty(), "side {i} kept a pairing");
+            assert!(
+                nodes[i].0.cfg.store.saved_hosts().unwrap().is_empty(),
+                "side {i} kept a host entry"
+            );
+            let principals = std::fs::read_to_string(
+                cas[i]
+                    .1
+                    .principals_file(&ammonite_ssh_config::hosts::local_user())
+                    .unwrap(),
+            )
+            .unwrap_or_default();
+            assert!(
+                !principals.contains("ammonite-link:"),
+                "side {i} kept SSH access: {principals}"
+            );
+        }
+
+        // A retry must work: rollback does not revoke the user's SSH key.
+        cas[failing_side]
+            .0
+            .fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        pair();
+        wait_state("paired");
+        for (m, _) in &nodes {
+            assert_eq!(m.paired().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn initiator_decline_and_block_end_pairing() {
+    for op in ["decline", "block"] {
+        let a = node("A", Fake::default(), 30);
+        let b = node("B", Fake::default(), 30);
+        let (pa, _) = start(&a, &b);
+        a.m.call(op, &json!({"request": pa.request})).unwrap();
+        wait(&a, "cancelled");
+        let pb = wait(&b, "declined");
+        assert!(!pb.active());
+        assert!(a.m.paired().is_empty() && b.m.paired().is_empty());
+        let blocked = !a.m.lock().set.blocked.is_empty();
+        assert_eq!(blocked, op == "block");
+    }
 }

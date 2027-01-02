@@ -506,10 +506,7 @@ impl Manager {
         match first {
             First::Pair { .. } => match from {
                 Some(ip) if only.is_none() && on_lan(ip, self.cfg.loopback) => {
-                    eprintln!(
-                        "INFO: Incoming pairing request from {}.",
-                        peer_source(from)
-                    );
+                    eprintln!("INFO: Incoming pairing request from {}.", peer_source(from));
                     self.incoming(w, &raw, ip.to_canonical(), until)
                 }
                 _ => {
@@ -652,7 +649,9 @@ impl Manager {
             }
             if i.session.is_some() {
                 drop(i);
-                eprintln!("WARN: Incoming pairing from {ip} refused: another pairing is in progress.");
+                eprintln!(
+                    "WARN: Incoming pairing from {ip} refused: another pairing is in progress."
+                );
                 proto::refuse(&mut w, "busy");
                 return Ok(());
             }
@@ -662,16 +661,24 @@ impl Manager {
             }
         }
         let Some(conf) = self.cfg.confirmer.clone() else {
-            eprintln!("WARN: Incoming pairing from {ip} dropped: no confirmation helper is configured.");
+            eprintln!(
+                "WARN: Incoming pairing from {ip} dropped: no confirmation helper is configured."
+            );
             return Ok(());
         };
         let probe = conf.probe().map_err(|e| {
-            eprintln!("WARN: Incoming pairing from {ip} refused: power-button helper probe failed: {e}");
+            eprintln!(
+                "WARN: Incoming pairing from {ip} refused: power-button helper probe failed: {e}"
+            );
             format!("Pairing request refused: {e}")
         })?;
         eprintln!(
             "INFO: Incoming pairing from {ip}: helper mode={}, power button available={}.",
-            if probe.headless { "headless" } else { "desktop" },
+            if probe.headless {
+                "headless"
+            } else {
+                "desktop"
+            },
             probe.button
         );
         let (id, _) = self.identity().map_err(failed("loading identity"))?;
@@ -689,7 +696,9 @@ impl Manager {
         let peer = crypto::id_of(&a.peer_key);
         let avail = self.available();
         if a.caps.iter().any(|c| !avail.contains(c)) {
-            eprintln!("WARN: Incoming pairing from {ip} refused: requested capabilities are unavailable.");
+            eprintln!(
+                "WARN: Incoming pairing from {ip} refused: requested capabilities are unavailable."
+            );
             proto::refuse(&mut w, "unavailable");
             return Ok(());
         }
@@ -751,13 +760,7 @@ impl Manager {
                 "INFO: Incoming pairing from {ip}: confirmation helper started, method={}, window={} s.",
                 p.method, self.cfg.window
             );
-            if !probe.headless {
-                (self.events)(Event::Prompt(p.clone()));
-            } else {
-                eprintln!(
-                    "WARN: Incoming pairing from {ip}: desktop prompt not shown because the helper reported headless mode; the helper sends the prompt to the console."
-                );
-            }
+            (self.events)(Event::Prompt(p.clone()));
             self.changed();
             w.send(&Msg::Method {
                 pin: !probe.button,
@@ -780,7 +783,9 @@ impl Manager {
                         return Err(("declined", Outcome::Declined));
                     }
                     Ok(Ctl::Decline | Ctl::Cancel) => {
-                        eprintln!("WARN: Incoming pairing from {ip}: declined or cancelled locally.");
+                        eprintln!(
+                            "WARN: Incoming pairing from {ip}: declined or cancelled locally."
+                        );
                         return Err(("declined", Outcome::Declined));
                     }
                     _ => {}
@@ -804,7 +809,7 @@ impl Manager {
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         eprintln!("WARN: Incoming pairing from {ip}: confirmation helper disconnected without a result.");
-                        return Err(("unavailable", Outcome::Expired))
+                        return Err(("unavailable", Outcome::Expired));
                     }
                     Err(_) => {}
                 }
@@ -814,6 +819,15 @@ impl Manager {
                 }
                 match w.poll(Duration::from_millis(50)) {
                     Got::Idle => {}
+                    Got::Frame(f)
+                        if matches!(
+                            decode::<Msg>(&f),
+                            Ok(Msg::Refused { ref why }) if why == "declined"
+                        ) =>
+                    {
+                        eprintln!("WARN: Incoming pairing from {ip}: the initiating computer declined or cancelled.");
+                        return Err(("declined", Outcome::Declined));
+                    }
                     Got::Frame(f) if !probe.button => {
                         let m = decode::<Msg>(&f).map_err(|e| {
                             eprintln!("WARN: Incoming pairing from {ip}: invalid PIN message: {e}");
@@ -829,11 +843,15 @@ impl Manager {
                                 }
                             },
                             Ok(false) => {
-                                eprintln!("WARN: Incoming pairing from {ip}: PIN verification failed.");
+                                eprintln!(
+                                    "WARN: Incoming pairing from {ip}: PIN verification failed."
+                                );
                                 Err(("pin", Outcome::Declined))
                             }
                             Err(e) => {
-                                eprintln!("WARN: Incoming pairing from {ip}: PIN exchange failed: {e}");
+                                eprintln!(
+                                    "WARN: Incoming pairing from {ip}: PIN exchange failed: {e}"
+                                );
                                 Err(("pin", Outcome::Declined))
                             }
                         };
@@ -850,9 +868,7 @@ impl Manager {
             }
         })();
         conf.cancel(&req);
-        if !probe.headless {
-            (self.events)(Event::PromptDone(req));
-        }
+        (self.events)(Event::PromptDone(req));
         match verdict {
             Err((why, o)) => {
                 eprintln!("WARN: Incoming pairing from {ip} ended without pairing: {why}.");
@@ -1015,7 +1031,23 @@ impl Manager {
                     proto::pin_initiate(&mut w, &mut a, &code, after(10))?;
                 }
                 Ok(Ctl::Pin(_)) | Err(mpsc::TryRecvError::Empty) => {}
-                _ => return Ok(Err(())),
+                Ok(Ctl::Block) => {
+                    self.block(Blocked {
+                        id: crypto::id_of(&a.peer_key),
+                        address: sa.ip().to_string(),
+                        name: a.peer.name.clone(),
+                    })?;
+                    let _ = w.send(&Msg::Refused {
+                        why: "declined".into(),
+                    });
+                    return Ok(Err(()));
+                }
+                _ => {
+                    let _ = w.send(&Msg::Refused {
+                        why: "declined".into(),
+                    });
+                    return Ok(Err(()));
+                }
             }
             if Instant::now() > end {
                 return Err(proto::refused("timeout"));
@@ -1047,7 +1079,17 @@ impl Manager {
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|p| lan_mouse_fingerprint(&p));
-        let ca_keys = self.cfg.ca.as_ref().and_then(|c| c.ensure_ca().ok());
+        let (ca_keys, ca_error) = match self.cfg.ca.as_ref().map(|c| c.ensure_ca()) {
+            Some(Ok(k)) => (Some(k), None),
+            Some(Err(e)) => {
+                eprintln!("WARN: SSH certificate authority is unavailable: {e}");
+                (
+                    None,
+                    Some(format!("SSH certificate authority is unavailable: {e}")),
+                )
+            }
+            None => (None, None),
+        };
         let user_ssh_key = if self.cfg.ca.is_some() {
             self.ensure_user_key().ok().map(|(_, p)| p)
         } else {
@@ -1066,6 +1108,8 @@ impl Manager {
             host_ca_pub: ca_keys.as_ref().map(|k| k.host_ca_pub.clone()),
             user_ssh_key,
             addresses: self.local_addresses(),
+            ca_error,
+            rollback: true,
         }
     }
 
@@ -1081,6 +1125,7 @@ impl Manager {
         let secret = crypto::derive(&a.secret[..], &a.transcript, "pair secret");
         let (r, key) = secrets.create(&secret)?;
         let mine = self.material(key);
+        let before = self.cfg.store.saved_hosts().unwrap_or_default();
         let res = (|| {
             let theirs: Material = if initiator {
                 w.seal(&mine)?;
@@ -1090,6 +1135,12 @@ impl Manager {
                 w.seal(&mine)?;
                 t
             };
+            if let Some(e) = &mine.ca_error {
+                return Err(e.clone());
+            }
+            if let Some(e) = &theirs.ca_error {
+                return Err(format!("The other computer: {e}"));
+            }
             let h = self.record(a, &theirs, ip, &r, initiator, by_button)?;
             let peer = crypto::id_of(&a.peer_key);
             // Exchange signed SSH certificates when both sides have CA enabled.
@@ -1111,47 +1162,100 @@ impl Manager {
                     w.seal(&my_certs)?;
                     t
                 };
-                if let Some(cert_text) = their_certs.cert.as_deref() {
-                    if let Ok((host, link)) = self.by_host(&h) {
-                        let _ = self.install_peer_cert_and_config(
-                            &host,
-                            &link,
-                            cert_text,
-                            theirs.host_ca_pub.as_deref(),
-                        );
-                        let _ = self.cfg.store.update_host(&h, |host| {
-                            if let Some(link) = host.link.as_mut() {
-                                link.cert_valid_until = their_certs.valid_until;
-                                link.cert_serial = their_certs.serial;
-                            }
-                            Ok(())
-                        });
+                let cert_text = their_certs
+                    .cert
+                    .as_deref()
+                    .ok_or("The other computer did not send an SSH certificate.")?;
+                let (host, link) = self.by_host(&h)?;
+                self.install_peer_cert_and_config(
+                    &host,
+                    &link,
+                    cert_text,
+                    theirs.host_ca_pub.as_deref(),
+                )?;
+                self.cfg.store.update_host(&h, |host| {
+                    if let Some(link) = host.link.as_mut() {
+                        link.cert_valid_until = their_certs.valid_until;
+                        link.cert_serial = their_certs.serial;
                     }
-                }
+                    Ok(())
+                })?;
             }
-            let done = (|| {
-                if initiator {
-                    w.seal(&"stored")?;
-                    w.open::<String>(after(10))?;
-                } else {
-                    w.open::<String>(after(10))?;
+            let received = if initiator {
+                w.seal(&"stored")?;
+                w.open::<String>(after(10))?
+            } else {
+                let received = w.open::<String>(after(10))?;
+                if received == "stored" {
                     w.seal(&"stored")?;
                 }
-                Ok::<(), String>(())
-            })();
-            if let Err(e) = done {
-                let _ = self.unpair(&h);
-                return Err(e);
+                received
+            };
+            if received != "stored" {
+                return Err("The other computer did not store the pairing.".into());
+            }
+            // Let the receiver know that the initiator got its final message.
+            if theirs.rollback {
+                if initiator {
+                    w.seal(&"committed")?;
+                } else if w.open::<String>(after(10))? != "committed" {
+                    return Err("The other computer did not confirm the pairing.".into());
+                }
             }
             if self.cfg.ca.is_some() && !self.cfg.loopback && theirs.user_ca_pub.is_some() {
                 self.verify_cert_login_and_harden(h.clone());
             }
             Ok(h)
         })();
-        if res.is_err() {
+        if let Err(e) = &res {
+            self.rollback_pairing(a, &r, &before);
             let _ = secrets.delete(&r);
+            eprintln!("WARN: Pairing with {ip} failed and was rolled back: {e}");
         }
         res
+    }
+
+    fn clear_pair_access(&self, peer: &str, key: Option<&str>, alias: &str) {
+        let store = &self.cfg.store;
+        if let Some(ca) = &self.cfg.ca {
+            // Do not revoke the user's persistent key: pairing can be retried.
+            if let Err(e) = ca.set_peer_access(peer, &local_user(), false, false, None) {
+                eprintln!("WARN: Could not remove SSH access after failed pairing: {e}");
+            }
+        }
+        if let Some(k) = key {
+            let _ = store.set_link_key(peer, k, None);
+        }
+        let _ = ammonite_ssh_config::ca::remove_user_cert(store.dir(), peer);
+        let _ = ammonite_ssh_config::ca::set_known_hosts_ca(store.dir(), peer, &[], None);
+        let _ = ammonite_ssh_config::ca::set_ssh_config_host(store.dir(), peer, None);
+        let _ = store.set_link_host_key(alias, None);
+    }
+
+    fn rollback_pairing(&self, a: &Agreed, r: &str, before: &[Host]) {
+        let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let store = &self.cfg.store;
+        let peer = crypto::id_of(&a.peer_key);
+        let current = store
+            .saved_hosts()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|h| {
+                h.link
+                    .as_ref()
+                    .is_some_and(|l| l.peer_id == peer && l.secret_ref.as_deref() == Some(r))
+            });
+        let Some(h) = current else { return };
+        let l = h.link.as_ref().unwrap();
+        let alias = format!("ammonite-link-{peer}");
+        self.clear_pair_access(&peer, l.peer_ssh_key.as_deref(), &alias);
+        let previous = before
+            .iter()
+            .find(|old| old.stable_id() == h.stable_id() || old.same_endpoint(&h));
+        if let Err(e) = store.restore_host_after_pairing(&h, previous) {
+            eprintln!("WARN: Could not restore the host entry after failed pairing: {e}");
+        }
+        self.forget_input(&peer);
     }
 
     fn record(
@@ -1232,12 +1336,17 @@ impl Manager {
                 fresh
             }
         };
-        if let Some(ca) = &self.cfg.ca {
-            ca.set_peer_access(&peer, &local_user(), l.ssh_shell_access, true, None)?;
+        let granted = if let Some(ca) = &self.cfg.ca {
+            ca.set_peer_access(&peer, &local_user(), l.ssh_shell_access, true, None)
         } else {
-            store.set_link_key(&peer, &key, Some(&authorized_line(&peer, &key, l.ssh_shell_access)?))?;
-        }
+            store.set_link_key(
+                &peer,
+                &key,
+                Some(&authorized_line(&peer, &key, l.ssh_shell_access)?),
+            )
+        };
         let saved = (|| {
+            granted?;
             if let Some(hk) = &m.host_key {
                 store.set_link_host_key(&alias, Some(hk))?;
             }
@@ -1246,8 +1355,19 @@ impl Manager {
         match saved {
             Ok(h) => Ok(h.stable_id()),
             Err(e) => {
-                let _ = store.set_link_key(&peer, &key, None);
-                let _ = store.set_link_host_key(&alias, None);
+                // The host may already have been saved if a later step failed.
+                let saved_here = store
+                    .saved_hosts()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .any(|h| {
+                        h.link.as_ref().is_some_and(|l| {
+                            l.peer_id == peer && l.secret_ref.as_deref() == Some(r)
+                        })
+                    });
+                if !saved_here {
+                    self.clear_pair_access(&peer, Some(&key), &alias);
+                }
                 Err(e)
             }
         }
@@ -1332,7 +1452,9 @@ impl Manager {
                         return Err("Input sharing needs Lan Mouse.".into());
                     }
                     if on && !imp::granted(l) {
-                        return Err("This was not approved when pairing. Pair again to add it.".into());
+                        return Err(
+                            "This was not approved when pairing. Pair again to add it.".into()
+                        );
                     }
                     l.sharing.input = on;
                 }
@@ -1348,7 +1470,9 @@ impl Manager {
             }
             Ok(())
         })?;
-        if f == "input" { self.clear_refusal(&l.peer_id); }
+        if f == "input" {
+            self.clear_refusal(&l.peer_id);
+        }
         self.kick_input();
         Ok(())
     }
@@ -1553,10 +1677,10 @@ pub fn relay(peer: &str) -> Result<()> {
     }
 }
 
-#[path = "manager_input.rs"]
-mod imp;
 #[path = "manager_certs.rs"]
 mod certs;
+#[path = "manager_input.rs"]
+mod imp;
 
 #[cfg(test)]
 #[path = "manager_tests.rs"]

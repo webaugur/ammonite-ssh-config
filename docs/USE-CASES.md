@@ -525,6 +525,28 @@ key. `from=` limits where the key can be used from and is the easy option.
   under **Keys**. Use the words "computer", "connect" and "terminal" in the
   main view, and keep technical terms in the details.
 
+### 15. Pair a machine that has only a screen and a power button
+
+- **Profile:** Thumper and future machines have a screen and a power button,
+  but no keyboard and no mouse.
+- **Goal:** Pair from another computer without attaching any input device.
+- **Flow:** Start pairing on the other computer. The screen-only machine shows
+  the comparison code and tells the user to press its power button. It works
+  on the desktop, over a fullscreen window, on the lock screen, on the GDM
+  login screen when nobody is logged in, and on text consoles.
+- **Accept:** Press the power button. That press is captured exclusively and
+  does not open GNOME's power-off dialog or reach logind.
+- **Decline:** Do nothing and let the request time out, or decline or block
+  from the initiating computer. Either side can run
+  `ammonite-link ctl decline` or `ammonite-link ctl block`.
+- **Every prompt channel:** In desktop and headless modes alike, the prompt
+  goes to a persistent critical desktop notification, /dev/console and text
+  login terminals (including getty), wall, and the journal. The PIN fallback
+  never sends its PIN to wall or the journal; the power-button comparison code
+  may be shown everywhere.
+- **Failure:** If pairing cannot finish, both computers discard the partial
+  pairing and the user can try again.
+
 ## Prioritized changes
 
 ### 1. Information architecture

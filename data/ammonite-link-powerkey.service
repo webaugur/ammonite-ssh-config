@@ -8,13 +8,16 @@ ExecStart=/usr/libexec/ammonite-link-powerkey
 TimeoutStopSec=5
 UMask=0077
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_TTY_CONFIG
+# SETUID and SETGID let the helper drop to the GDM greeter user to show the prompt.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_TTY_CONFIG CAP_SETUID CAP_SETGID
 DevicePolicy=closed
 DeviceAllow=char-input r
 DeviceAllow=/dev/console w
 DeviceAllow=char-tty w
 DeviceAllow=char-pts w
 ProtectSystem=strict
+# The root helper owns CA keys, SSH principals and sshd drop-ins.
+ReadWritePaths=/etc/ammonite-link /etc/ssh/sshd_config.d
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes

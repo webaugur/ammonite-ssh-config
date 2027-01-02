@@ -190,6 +190,16 @@ inhibitor as a second guard.
   enforces its own 30 second deadline and a systemd RuntimeMaxSec.
 - The grab is released after the key comes back up, so the release event does
   not leak to GNOME or logind.
+- Every dedicated power-button device is grabbed before the prompt appears.
+  Thumper, for example, has event0 (PNP0C0C) and event1 (LNXPWRBN). If any
+  device cannot be opened or grabbed, the helper logs which device failed,
+  releases the other devices and refuses that button confirmation without
+  showing a power-button prompt; the press must never reach GNOME or logind.
+  Machines with no power-button device use the PIN method.
+- With several devices, the helper keeps all grabs for another 750 ms after
+  release (and waits for another device that is still held, up to the release
+  timeout), because firmware can report one physical press on more than one
+  ACPI device.
 - Holding the button for several seconds still forces power off in firmware.
 
 ### Helper interface
@@ -212,10 +222,88 @@ Content: the requesting name and host, the requested capabilities, the code,
 timeout or cancel. Peer-supplied text is length-limited and stripped of markup
 and control characters.
 
+Every incoming request uses all of these channels, whether the helper is in
+desktop mode or headless mode:
+
+1. A critical desktop notification (urgency 2). It appears over fullscreen
+   windows and remains until the request is accepted, declined or times out.
+   The GNOME extension also shows a non-interactive label above fullscreen
+   windows. Failure to reach one channel is logged and does not stop the others.
+2. The local text consoles: /dev/console, the active virtual terminal, and
+   every virtual terminal waiting at a text login (agetty, getty or login).
+   The active terminal is not written twice when /dev/console already prints
+   to it.
+3. wall, to every logged-in terminal.
+4. The journal.
+
+The one-time PIN is shown only on the local screen and local text consoles.
+Both lines that contain it, including the PIN title, are removed from wall and
+the journal. The comparison code used for power-button pairing may appear in
+every channel.
+
+The extension retries attaching to the daemon for up to 10 seconds, because the
+daemon claims its D-Bus name before registering its objects.
+
+### GDM login screen and locked sessions
+
+When nobody is logged in, the root helper asks logind over D-Bus for the active
+session on seat0. If that session has class greeter, the helper resolves its
+user through NSS (GDM can create greeter users dynamically) and starts a copy
+of itself after dropping to that user's uid and gid with no supplementary
+groups. The child connects to the greeter's session bus,
+/run/user/<uid>/bus, and posts a critical notification through
+org.freedesktop.Notifications. GNOME's gdm session mode enables notifications,
+but not ordinary user extensions, so this needs no greeter extension and no
+change to the static GDM banner. The prompt is passed over a pipe, never in
+the command line. When the request ends, the helper closes the pipe and the
+child removes the notification; the child also removes it after the timeout.
+The helper's capability bounding set adds only CAP_SETUID and CAP_SETGID for
+this drop in privileges.
+
+When a logged-in session is locked, GNOME disables notification banners in the
+unlock-dialog session mode. The Ammonite Link extension therefore stays enabled
+in unlock-dialog mode and places the same read-only label in the screen shield,
+above the lock screen. It removes the label when the request ends. Clipboard
+changes made while locked are not recorded.
+
+### Screen-only machines
+
+A machine such as Thumper may have only a screen and a power button, with no
+keyboard or mouse. Its prompt shows the code and the instruction to press the
+power button. No click or key is required to accept. Decline and Block are
+optional actions, and a timeout declines the request.
+
+The user can decline or block from the initiating computer, or with
+Ammonite Link's command line on either side:
+
+    ammonite-link ctl decline [REQUEST]
+    ammonite-link ctl block [REQUEST]
+    ammonite-link ctl cancel [REQUEST]
+
+Without a request id the command applies to the current pairing. Blocking adds
+the other computer to the local block list of the computer where the command
+runs. Declining on the initiating computer closes the prompt on the receiver.
+
+### Completing or rolling back pairing
+
+All certificate authority, sshd and authorized-principal operations go through
+the root helper's com.webaugur.AmmoniteLink.SshCa1 interface. The helper checks
+authorization without allowing a polkit dialog. Its unit keeps
+ProtectSystem=strict and allows writes to /etc/ammonite-link and
+/etc/ssh/sshd_config.d only.
+
+If creating the CA, granting access, signing or installing a certificate, or
+confirming storage fails, both sides report failure. Each side removes the SSH
+access, certificates, known_hosts entries and SSH configuration created for
+that attempt, deletes the pairing secret, and removes the new host entry or
+restores the previous one. Rollback does not revoke the user's persistent SSH
+key, so the user can retry. Both 0.5.2 computers exchange a final confirmation;
+pairing with an older computer uses the previous end-of-pairing messages.
+
 ### Headless machines and missing buttons
 
-- No graphical session: the prompt goes to /dev/console, logged-in terminals
-  (wall) and the journal. There is no per-request arming and no setup. The
+- No graphical session: the same prompt channels are used, including the GDM
+  login screen. There is no per-request arming and no setup. The
   receiving account is the primary user: uid 1000, which is the first installed
   user or the Live user, or else the lowest ordinary account.
   /etc/ammonite-link/headless.conf can name another account or "none". The
@@ -258,9 +346,9 @@ again.
 - Remote management (IPMI, AMT, hypervisor ACPI power events, uinput) can fake
   a press. Reject virtual devices under /devices/virtual. Firmware-level
   injection cannot be told apart.
-- A locked screen: the primary account may accept with the physical power
-  button while its own session is locked. PIN pairing and other accounts are
-  refused.
+- A locked screen: the primary account may receive pairing requests while its
+  own session is locked and accept with the physical power button or a PIN, as
+  on the GDM login screen. Other accounts are refused.
 - Several logged-in users: only the active seat session may receive requests.
 - An attacker can occupy the single pending slot. That denies service but
   grants nothing.

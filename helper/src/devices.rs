@@ -136,7 +136,11 @@ impl Buttons for Evdev {
                 .write(self.fake_log.is_some())
                 .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
                 .open(self.dev.join(&name))
-                .map_err(|e| format!("{name}: {e}"))?;
+                .map_err(|e| {
+                    let msg = format!("Cannot open power button {name}: {e}");
+                    eprintln!("WARN: {msg}; releasing all power button grabs.");
+                    msg
+                })?;
             let fake = match &self.fake_log {
                 Some(log) => {
                     note(log, &format!("grab {name}"));
@@ -147,11 +151,12 @@ impl Buttons for Evdev {
                     if unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGRAB as _, 1 as libc::c_int) }
                         < 0
                     {
-                        return Err(format!(
-                            "Cannot grab {name}: {}",
-                            std::io::Error::last_os_error()
-                        ));
+                        let msg =
+                            format!("Cannot grab {name}: {}", std::io::Error::last_os_error());
+                        eprintln!("WARN: {msg}; releasing all power button grabs.");
+                        return Err(msg);
                     }
+                    eprintln!("INFO: Exclusive grab of power button /dev/input/{name}.");
                     None
                 }
             };

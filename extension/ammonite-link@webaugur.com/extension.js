@@ -63,8 +63,22 @@ export default class AmmoniteLinkExtension extends Extension {
                 (_c, _s, _p, _i, _n, v) => this._use({id: v.deepUnpack()[0]})),
         ];
         this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, NAME, Gio.BusNameWatcherFlags.NONE,
-            () => this._call('AttachNotifier', new GLib.Variant('(b)', [true]), null, LINK),
-            () => this._dropPrompt());
+            () => this._attachNotifier(0),
+            () => {
+                if (this._timers.attach) {
+                    GLib.source_remove(this._timers.attach);
+                    delete this._timers.attach;
+                }
+                this._dropPrompt();
+            });
+    }
+
+    _attachNotifier(attempt) {
+        // The daemon claims its bus name before it registers its D-Bus objects.
+        this._call('AttachNotifier', new GLib.Variant('(b)', [true]), reply => {
+            if (reply === null && attempt < 20)
+                this._later('attach', 500, () => this._attachNotifier(attempt + 1));
+        }, LINK);
     }
 
     _showPrompt(p) {
@@ -73,28 +87,67 @@ export default class AmmoniteLinkExtension extends Extension {
         Main.messageTray.add(source);
         const n = new MessageTray.Notification({
             source, title: p.title, body: p.body, useBodyMarkup: false,
-            urgency: MessageTray.Urgency.CRITICAL, isTransient: true,
+            urgency: MessageTray.Urgency.CRITICAL, isTransient: false,
         });
         const act = op => this._call('Call', new GLib.Variant('(ss)', [op, JSON.stringify({request: p.request})]), null, LINK);
         n.addAction('Decline', () => act('decline'));
         n.addAction('Block This Device', () => act('block'));
         n.connect('destroy', () => {
-            if (this._prompt?.n === n)
-                this._prompt = null;
             GLib.idle_add_once(GLib.PRIORITY_DEFAULT, () => {
                 if (Main.messageTray.contains(source))
                     source.destroy();
             });
         });
-        this._prompt = {id: p.request, n};
+        // Visible above fullscreen windows and on the lock screen; no click is needed.
+        const overlay = new St.Label({
+            text: p.title + '\n' + p.body,
+            reactive: false,
+            style: 'background-color: rgba(30, 30, 30, 0.96); color: #ffffff; ' +
+                'border-radius: 12px; padding: 20px; font-size: 20px; text-align: center;',
+        });
+        overlay.clutter_text.line_wrap = true;
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (monitor) {
+            const width = Math.min(720, Math.max(240, monitor.width - 80));
+            overlay.set_width(width);
+            overlay.set_position(monitor.x + Math.round((monitor.width - width) / 2), monitor.y + 70);
+        }
+        const place = () => {
+            const lm = Main.layoutManager;
+            const target = Main.sessionMode.isLocked ? lm.screenShieldGroup : lm.uiGroup;
+            const parent = overlay.get_parent();
+            if (parent === target)
+                return;
+            if (parent === lm.uiGroup) {
+                lm.removeChrome(overlay);
+            } else if (parent) {
+                parent.remove_child(overlay);
+            }
+            if (Main.sessionMode.isLocked) {
+                overlay.x_align = Clutter.ActorAlign.CENTER;
+                overlay.y_align = Clutter.ActorAlign.START;
+                lm.screenShieldGroup.add_child(overlay);
+                lm.screenShieldGroup.set_child_above_sibling(overlay, null);
+            }
+            else
+                lm.addTopChrome(overlay);
+        };
+        place();
+        const modeId = Main.sessionMode.connect('updated', place);
+        this._prompt = {id: p.request, n, overlay, modeId};
         source.addNotification(n);
         this._later('prompt', (p.seconds + 10) * 1000, () => this._dropPrompt(p.request));
     }
 
     _dropPrompt(id) {
         if (this._prompt && (!id || this._prompt.id === id)) {
-            const n = this._prompt.n;
+            const {n, overlay, modeId} = this._prompt;
             this._prompt = null;
+            Main.sessionMode.disconnect(modeId);
+            const lm = Main.layoutManager;
+            if (overlay.get_parent() === lm.uiGroup)
+                lm.removeChrome(overlay);
+            overlay.destroy();
             n.destroy();
         }
     }
@@ -156,6 +209,8 @@ export default class AmmoniteLinkExtension extends Extension {
     }
 
     _ownerChanged(type, source) {
+        if (Main.sessionMode.isLocked)
+            return;
         if (!source)
             return;
         if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
