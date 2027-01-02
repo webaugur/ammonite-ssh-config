@@ -574,6 +574,14 @@ David, 2027-01-02: "add ssh file sharing when we pair. share the Documents folde
 - Choosing Nothing removes the entries on the other computer. Unpairing removes them on the computer that unpairs.
 - The choice decides what appears in the sidebar. It is not a security boundary, because the paired certificate already allows a full SSH login as the same user.
 
+## Audio sharing over SSH (0.5.10)
+
+- Run `ammonite-link ctl audio thumper on`, or switch on **Audio** on Thumper's page in Chain Link.
+- This computer then has **🔗 Thumper Speakers** and **🔗 Thumper Microphone** in its sound settings and in apps. Playing to the speakers plays on Thumper; recording from the microphone records Thumper's microphone.
+- Thumper can turn audio on separately to use this computer's speakers and microphone.
+- `ammonite-link ctl audio thumper off` removes the devices. They also go away when the machines are unpaired, and come back on their own after Thumper sleeps or the network drops.
+- Your default output and input do not change; pick the 🔗 device in the app or in sound settings.
+
 ## Prioritized changes
 
 ### 1. Information architecture

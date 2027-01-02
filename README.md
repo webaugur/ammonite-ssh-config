@@ -12,6 +12,10 @@ Chain Link is packaged as **ammonite-link**. It is the host-sharing app growing 
 - `ammonite-link ctl` lists the command-line controls. Headless machines are ready after first boot; see `/etc/ammonite-link/headless.conf` and docs/DESIGN.md.
 - Pairing secrets live in `~/.ssh/ammonite-link/` (0600 files).
 
+## Audio sharing over SSH
+
+Turn on audio for a paired machine with `ammonite-link ctl audio HOST on`, or with the Audio switch on that computer's page in Chain Link. This computer then shows two stereo devices, **🔗 Thumper Speakers** and **🔗 Thumper Microphone**, which play sound on and record from Thumper through a PipeWire pulse tunnel over the Chain Link certificate SSH connection. Audio is off by default, each computer decides for itself, the link reconnects on its own, and the devices disappear when audio is turned off or the machines are unpaired. The tunnel devices are never picked as the default sink or source. `ammonite-link ctl audio HOST` shows the state. See [docs/DESIGN.md](docs/DESIGN.md) section 23.
+
 ## Folder sharing over SSH
 
 Paired machines share folders over SFTP with the Chain Link certificate. Each machine offers its Public folder by default; it can offer Documents, both, or nothing instead. Choose this in the pairing dialog, on the computer's page in Chain Link, or with `ammonite-link ctl share HOST public|documents|both|none`. The folders a paired machine offers appear in the file manager sidebar as bookmarks such as **🔗 Thumper Public**, stored in `~/.config/gtk-3.0/bookmarks`. Chain Link manages only the bookmark lines it created. The share choice controls what is shown, not access: the pairing certificate already allows a full SSH login as the same user. See [docs/DESIGN.md](docs/DESIGN.md) section 22.

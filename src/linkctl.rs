@@ -58,7 +58,7 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl pin REQUEST PIN
   ammonite-link ctl cancel|decline|block [REQUEST]
   ammonite-link ctl unblock ID
-  ammonite-link ctl set HOST input|clipboard|ssh on|off
+  ammonite-link ctl set HOST input|clipboard|ssh|audio on|off
   ammonite-link ctl input on|off HOST
   ammonite-link ctl edge HOST left|right|top|bottom
   ammonite-link ctl hook enter|leave|refused HOST
