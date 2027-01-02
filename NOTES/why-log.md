@@ -55,3 +55,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Preserve the original cancellation result and shorter cooldown when the initiator cancels; send a declined message only for explicit decline or block.
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Do not destroy a pairing notification again when GNOME already destroyed it; the sandboxed shell test reported this after Decline.
 - 2027-01-01 (Indiana, webaugur/ammonite#119): Move the persistent pairing label below the notification banner after the sandbox screenshot showed that the two overlapped.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#119): Published ammonite-link 0.5.2-1 and transitional ammonite-ssh-config 0.5.2-1 (source 5da1291, gh-pages e53dabc91). Fixed helper CA writes and rollback, extension attachment, prompts on all channels including GDM and lock screen, and power-button capture. 69 workspace tests passed across isolated runs; 16 real ~/.ssh files unchanged. 174 debs, all 172 earlier ones kept; signatures good.
