@@ -63,3 +63,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#121): The GUI screenshot showed dimmed Chain Link rows because non-reactive GNOME menu items are insensitive. Made rows reactive without activating on row clicks, and kept tooltips inside the screen.
 
 - 2027-01-01 (Indiana, webaugur/ammonite#122): Set disabled Chain Link button actor opacity directly because St ignores CSS opacity.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#120): Published Chain Link as ammonite-link 0.5.3-1 and transitional ammonite-ssh-config 0.5.3-1 (source c8e413a, gh-pages 49d241f61). 71 workspace tests passed and 18 sandboxed GNOME Shell checks passed; 20 real ~/.ssh files unchanged. 176 debs, all 174 earlier ones kept; signatures good.
