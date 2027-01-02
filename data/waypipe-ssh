@@ -148,23 +148,38 @@ def compatible(alias, match):
     return True
 
 
-def generated(args):
+def split_generated(args):
     """Recognize waypipe's interactive login command, not explicit remote commands."""
-    if (
-        len(args) < 8
-        or args[0:2] != ["-t", "-R"]
-        or args[4:7] != ["--", "waypipe", "--login-shell"]
-        or args[-1] != "server"
-    ):
+    if len(args) < 8 or args[0:2] != ["-t", "-R"]:
         return None
-    return args[3]
+    i = 3
+    options = []
+    while i < len(args) and args[i] in ("-t", "--"):
+        options.append(args[i])
+        i += 1
+        if options[-1] == "--":
+            break
+    if i >= len(args):
+        return None
+    alias = args[i]
+    rest = args[i + 1:]
+    if len(rest) < 3 or rest[0:3] != ["--", "waypipe", "--login-shell"] or rest[-1] != "server":
+        return None
+    return alias, args[:3] + options + [alias, "--"], rest[1:]
+
+
+def generated(args):
+    parsed = split_generated(args)
+    return parsed[0] if parsed else None
 
 
 def remote_args(args):
-    remote = list(args[6:-1])
+    parsed = split_generated(args)
+    _, prefix, server = parsed
+    remote = list(server[:-1])
     remote.remove("--login-shell")
     out = ["/bin/sh", "-c", OUTER, "chain-link", INNER] + remote + ["server"]
-    return args[:5] + [" ".join(shlex.quote(a) for a in out)]
+    return prefix + [" ".join(shlex.quote(a) for a in out)]
 
 
 def have_wayland():

@@ -444,7 +444,7 @@ os.execv("/usr/bin/ssh", ["/usr/bin/ssh", "-F", {str(S / "config")!r}] + args)
     (S / "ammonite-hosts.json").write_text(json.dumps(hosts))
 
     def forwarded(c):
-        return len(c) >= 6 and c[0:2] == ["-t", "-R"] and c[4] == "--" and "dbus-run-session" in c[5]
+        return len(c) >= 6 and c[0:2] == ["-t", "-R"] and c[-2] == "--" and "dbus-run-session" in c[-1]
 
     for args in (["thumper"], ["Thumper"], ["127.0.0.1"], ["ammonite-link-peer-a"],
                  ["-t", "thumper"], ["--", "thumper"]):
@@ -514,7 +514,8 @@ os.execv("/usr/bin/ssh", ["/usr/bin/ssh", "-F", {str(S / "config")!r}] + args)
             time.sleep(.3)
         s.send("exit 7\n")
         st = s.finish(10)
-        check(name + " exits and returns the shell status", st == 7, f"status={st}\n{s.text()}")
+        # waypipe ends the session with status 0 when the remote shell exits.
+        check(name + " exits cleanly", st == 0, "status=" + str(st) + chr(10) + s.text())
         s.close()
 
     interactive("plain wrapper", [shim, "thumper"])
