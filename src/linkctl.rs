@@ -69,6 +69,7 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl ssh-passwords on|off
   ammonite-link ctl share HOST [public|documents|both|none]
   ammonite-link ctl audio HOST [on|off]
+  ammonite-link ctl clipboard HOST [on|off]
   ammonite-link ctl unpair HOST";
 
 pub fn main(args: &[String]) -> i32 {
@@ -223,6 +224,21 @@ fn run(args: &[String]) -> Result<(), String> {
             call("set", json!({"host": h, "feature": "ssh-restrict", "value": on}))?
         }
         ["ssh-passwords", v] => call("ssh_passwords", json!({"on": onoff(v)?}))?,
+        ["clipboard", h] => {
+            let hosts: Vec<Host> = serde_json::from_str(&raw(
+                "com.webaugur.AmmoniteLink.Daemon1",
+                "ListHosts",
+                None,
+                5000,
+            )?)
+            .map_err(|e| e.to_string())?;
+            let host = hosts.iter().find(|x| x.name.eq_ignore_ascii_case(h) || x.id.as_deref() == Some(*h) || x.stable_id() == *h)
+                .ok_or_else(|| format!("No host named {h}."))?;
+            let on = host.link.as_ref().map(|l| l.sharing.clipboard).unwrap_or(false);
+            println!("clipboard={}", if on { "on" } else { "off" });
+            json!({})
+        }
+        ["clipboard", h, v] => call("set", json!({"host": h, "feature": "clipboard", "value": if onoff(v)? { "on" } else { "off" }}))?,
         ["audio", h] => call("audio", json!({"host": h}))?,
         ["audio", h, v] => call("audio", json!({"host": h, "on": onoff(v)?}))?,
         ["share", h] => call("share", json!({"host": h}))?,

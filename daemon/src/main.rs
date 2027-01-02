@@ -58,6 +58,71 @@ struct State {
     notifier: RefCell<Option<String>>,
     /// Hash of the last item received from a peer, so it is not sent on.
     echoed: RefCell<Option<[u8; 32]>>,
+    /// A clip received from a peer while the shell extension was not attached.
+    /// Only the extension can put it on the clipboard, so it is applied when
+    /// the extension attaches (webaugur/ammonite#140).
+    pending_clip: RefCell<Option<String>>,
+}
+
+const EXT_UUID: &str = "ammonite-link@webaugur.com";
+
+/// Make sure the Chain Link shell extension, which reads and writes the
+/// clipboard for the daemon, is enabled. It is enabled once per user when it
+/// is installed but missing from enabled-extensions; a user who turns it off
+/// later is left alone. Returns true when the extension is enabled.
+fn ensure_extension(dir: &std::path::Path) -> Option<bool> {
+    let source = gio::SettingsSchemaSource::default()?;
+    source.lookup("org.gnome.shell", true)?;
+    let settings = gio::Settings::new("org.gnome.shell");
+    let enabled: Vec<String> = settings.strv("enabled-extensions").iter().map(|s| s.to_string()).collect();
+    if enabled.iter().any(|e| e == EXT_UUID) {
+        return Some(true);
+    }
+    let installed = [
+        std::path::PathBuf::from("/usr/share/gnome-shell/extensions").join(EXT_UUID),
+        glib::home_dir().join(".local/share/gnome-shell/extensions").join(EXT_UUID),
+    ]
+    .iter()
+    .any(|p| p.join("metadata.json").exists());
+    if !installed {
+        return None;
+    }
+    let marker = dir.join("extension-enabled-once");
+    if marker.exists() {
+        eprintln!("The Chain Link shell extension is turned off; clipboard sharing cannot read or set the clipboard until it is enabled (gnome-extensions enable {EXT_UUID}).");
+        return Some(false);
+    }
+    let _ = fsutil_marker(&marker);
+    let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    let r = conn.call_sync(
+        Some("org.gnome.Shell.Extensions"),
+        "/org/gnome/Shell/Extensions",
+        "org.gnome.Shell.Extensions",
+        "EnableExtension",
+        Some(&(EXT_UUID,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        5000,
+        gio::Cancellable::NONE,
+    );
+    match r {
+        Ok(v) if v.get::<(bool,)>().map(|t| t.0).unwrap_or(false) => {
+            eprintln!("Enabled the Chain Link shell extension, which clipboard sharing needs.");
+            Some(true)
+        }
+        Ok(_) => {
+            eprintln!("Could not enable the Chain Link shell extension; clipboard sharing needs it.");
+            Some(false)
+        }
+        Err(e) => {
+            eprintln!("Could not enable the Chain Link shell extension: {e}");
+            Some(false)
+        }
+    }
+}
+
+fn fsutil_marker(p: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(p, b"1\n")
 }
 
 #[derive(Default)]
@@ -119,7 +184,13 @@ impl State {
         if let Ok(Added::Stored(id)) = r {
             *self.echoed.borrow_mut() = Some(crypto::hash("clip", &[data]));
             emit(c, CLIP, "Changed");
-            signal(c, CLIP, "Received", &id);
+            if self.notifier.borrow().is_some() {
+                *self.pending_clip.borrow_mut() = None;
+                signal(c, CLIP, "Received", &id);
+            } else {
+                eprintln!("Clipboard received from a paired machine, but the Chain Link shell extension is not running; it will be applied when the extension starts.");
+                *self.pending_clip.borrow_mut() = Some(id);
+            }
         }
     }
 
@@ -405,6 +476,7 @@ fn run() -> Result<()> {
         link,
         notifier: RefCell::new(None),
         echoed: RefCell::new(None),
+        pending_clip: RefCell::new(None),
     });
     STATE.with(|s| *s.borrow_mut() = Some((state.clone(), conn.clone(), rx)));
     // Test daemons may use Ptyxis settings only with the isolated memory backend.
@@ -417,6 +489,14 @@ fn run() -> Result<()> {
     }
     if let Err(err) = state.refresh(&conn) {
         eprintln!("Cannot export hosts: {err}");
+    }
+    // Clipboard sharing needs the shell extension on GNOME Wayland, where a
+    // background program cannot read or set the clipboard (webaugur/ammonite#140).
+    if !testing && !offline && std::env::var_os("WAYLAND_DISPLAY").or(std::env::var_os("DISPLAY")).is_some() {
+        let dir = state.dir.clone();
+        glib::timeout_add_seconds_local_once(3, move || {
+            ensure_extension(&dir);
+        });
     }
 
     let node = gio::DBusNodeInfo::for_xml(XML).map_err(e)?;
@@ -480,6 +560,11 @@ fn run() -> Result<()> {
                         let on: bool = arg(&p, 0)?;
                         *s.notifier.borrow_mut() = if on { sender.map(String::from) } else { None };
                         sh.lock().unwrap().attached = on;
+                        if on {
+                            if let Some(id) = s.pending_clip.borrow_mut().take() {
+                                signal(&c, CLIP, "Received", &id);
+                            }
+                        }
                         return Ok(None);
                     }
                     let a: serde_json::Value =
