@@ -250,6 +250,7 @@ export class ChainLinkMenu {
         }
         if (!enabled)
             button.add_style_class_name('chain-link-disabled');
+            button.opacity = 90;
         button.connect('clicked', () => {
             if (enabled && !Main.sessionMode.isLocked)
                 fn();

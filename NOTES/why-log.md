@@ -61,3 +61,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#120): 0.5.3-1. Renamed the user-visible app to Chain Link while keeping package and internal identifiers. Added a separate Chain Link panel indicator so clipboard history keeps working; it lists configured and discovered machines and deduplicates by Link identity or SSH host key. Remote power-down uses the existing SSH certificate and a root-helper method limited to peers in the root-owned principals file, including restricted peers through their fixed relay. Added a red border only to power-button pairing prompts.
 
 - 2027-01-01 (Indiana, webaugur/ammonite#121): The GUI screenshot showed dimmed Chain Link rows because non-reactive GNOME menu items are insensitive. Made rows reactive without activating on row clicks, and kept tooltips inside the screen.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#122): Set disabled Chain Link button actor opacity directly because St ignores CSS opacity.
