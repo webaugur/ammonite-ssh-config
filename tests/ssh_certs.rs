@@ -46,21 +46,20 @@ fn start_sshd(root: &Path, ca: &CaPaths) -> (u16, SshdGuard) {
     let cfg_path = root.join("sshd_config");
     let pid_path = root.join("sshd.pid");
     let cfg = format!(
-        "Port {port}
-         ListenAddress 127.0.0.1
-         PidFile {pid}
-         UsePAM no
-         PasswordAuthentication no
-         KbdInteractiveAuthentication no
-         PubkeyAuthentication yes
-         AuthorizedKeysFile none
-         StrictModes no
-         HostKey {hk}
-         HostCertificate {hc}
-         TrustedUserCAKeys {uca}
-         AuthorizedPrincipalsFile {pdir}/%u
-         RevokedKeys {krl}
-",
+        "Port {port}\n\
+         ListenAddress 127.0.0.1\n\
+         PidFile {pid}\n\
+         UsePAM no\n\
+         PasswordAuthentication no\n\
+         KbdInteractiveAuthentication no\n\
+         PubkeyAuthentication yes\n\
+         AuthorizedKeysFile none\n\
+         StrictModes no\n\
+         HostKey {hk}\n\
+         HostCertificate {hc}\n\
+         TrustedUserCAKeys {uca}\n\
+         AuthorizedPrincipalsFile {pdir}/%u\n\
+         RevokedKeys {krl}\n",
         pid = pid_path.display(),
         hk = ca.host_key_priv.display(),
         hc = ca.host_cert_path().display(),
@@ -271,8 +270,7 @@ fn two_sshd_mutual_cert_login_source_address_expiry_renewal_and_krl() {
     // 3. Expired certificate is rejected
     let exp_dir = tempfile::tempdir().unwrap();
     let exp_pub = exp_dir.path().join("u.pub");
-    fs::write(&exp_pub, format!("{pub_a}
-")).unwrap();
+    fs::write(&exp_pub, format!("{pub_a}\n")).unwrap();
     let st = Command::new("/usr/bin/ssh-keygen")
         .args([
             "-q",

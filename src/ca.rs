@@ -320,8 +320,7 @@ impl CaPaths {
         // machine gates all renewals for paired peers.
         atomic_write(
             &self.trusted_user_ca_keys(),
-            format!("{user_ca_pub}
-").as_bytes(),
+            format!("{user_ca_pub}\n").as_bytes(),
             0o644,
         )?;
 
@@ -357,8 +356,7 @@ impl CaPaths {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
         let next = cur.saturating_add(1).max(1);
-        atomic_write(&p, format!("{next}
-").as_bytes(), 0o600)?;
+        atomic_write(&p, format!("{next}\n").as_bytes(), 0o600)?;
         Ok(next)
     }
 
@@ -395,8 +393,7 @@ impl CaPaths {
             .map_err(|e| format!("Cannot create signing directory: {e}"))?;
         let pub_path = dir.path().join("user.pub");
         let cert_path = dir.path().join("user-cert.pub");
-        fs::write(&pub_path, format!("{} {}
-", parsed.key_type, parsed.data))
+        fs::write(&pub_path, format!("{} {}\n", parsed.key_type, parsed.data))
             .map_err(|e| format!("Cannot write key for signing: {e}"))?;
 
         let mut args = vec![
@@ -477,8 +474,7 @@ impl CaPaths {
             .map_err(|e| format!("Cannot create host signing directory: {e}"))?;
         let pub_path = dir.path().join("host.pub");
         let cert_path = dir.path().join("host-cert.pub");
-        fs::write(&pub_path, format!("{} {}
-", parsed.key_type, parsed.data))
+        fs::write(&pub_path, format!("{} {}\n", parsed.key_type, parsed.data))
             .map_err(|e| format!("Cannot write host key for signing: {e}"))?;
 
         run_ssh_keygen(&[
@@ -501,8 +497,7 @@ impl CaPaths {
             .map_err(|e| format!("Cannot read signed host certificate: {e}"))?
             .trim()
             .to_string();
-        atomic_write(&self.host_cert_path(), format!("{cert}
-").as_bytes(), 0o644)?;
+        atomic_write(&self.host_cert_path(), format!("{cert}\n").as_bytes(), 0o644)?;
         self.write_main_dropin_and_reload()?;
         let info = inspect_cert(&cert)?;
         Ok(SignedCert {
@@ -520,8 +515,7 @@ impl CaPaths {
             .tempdir()
             .map_err(|e| format!("Cannot create KRL temp dir: {e}"))?;
         let pub_path = dir.path().join("revoke.pub");
-        fs::write(&pub_path, format!("{} {}
-", parsed.key_type, parsed.data))
+        fs::write(&pub_path, format!("{} {}\n", parsed.key_type, parsed.data))
             .map_err(|e| format!("Cannot write revoked key: {e}"))?;
 
         let krl_tmp = dir.path().join("revoked_keys");
@@ -578,15 +572,13 @@ impl CaPaths {
             } else {
                 let cmd = relay_command(peer_id);
                 lines.push(format!(
-                    "restrict,command="{cmd}" {peer_id} {marker}"
+                    "restrict,command=\"{cmd}\" {peer_id} {marker}"
                 ));
             }
         }
-        let mut out = lines.join("
-");
+        let mut out = lines.join("\n");
         if !out.is_empty() {
-            out.push('
-');
+            out.push('\n');
         }
         atomic_write(&pf, out.as_bytes(), 0o644)?;
         if !enabled {
@@ -598,26 +590,20 @@ impl CaPaths {
     }
 
     pub fn render_main_dropin(&self) -> String {
-        let mut s = String::from("# Managed by Ammonite Link
-");
+        let mut s = String::from("# Managed by Ammonite Link\n");
         s.push_str(&format!(
-            "TrustedUserCAKeys {}
-",
+            "TrustedUserCAKeys {}\n",
             self.trusted_user_ca_keys().display()
         ));
         s.push_str(&format!(
-            "AuthorizedPrincipalsFile {}/%u
-",
+            "AuthorizedPrincipalsFile {}/%u\n",
             self.principals_dir().display()
         ));
-        s.push_str(&format!("RevokedKeys {}
-", self.krl_path().display()));
+        s.push_str(&format!("RevokedKeys {}\n", self.krl_path().display()));
         if self.host_key_priv.exists() && self.host_cert_path().exists() {
-            s.push_str(&format!("HostKey {}
-", self.host_key_priv.display()));
+            s.push_str(&format!("HostKey {}\n", self.host_key_priv.display()));
             s.push_str(&format!(
-                "HostCertificate {}
-",
+                "HostCertificate {}\n",
                 self.host_cert_path().display()
             ));
         }
@@ -653,14 +639,10 @@ impl CaPaths {
             }
         } else {
             let body = concat!(
-                "# Managed by Ammonite Link.
-",
-                "# Recovery: log in at the local console, or run: ammonite-link ctl ssh-passwords on
-",
-                "PasswordAuthentication no
-",
-                "KbdInteractiveAuthentication no
-",
+                "# Managed by Ammonite Link.\n",
+                "# Recovery: log in at the local console, or run: ammonite-link ctl ssh-passwords on\n",
+                "PasswordAuthentication no\n",
+                "KbdInteractiveAuthentication no\n",
             );
             atomic_write(&path, body.as_bytes(), 0o644)?;
         }
@@ -839,8 +821,7 @@ pub fn write_user_cert(ssh_dir: &Path, peer_id: &str, cert: &str) -> Result<Path
     let parent = p.parent().ok_or("Missing cert dir.")?;
     ensure_dir(ssh_dir.join("ammonite-link").as_path(), 0o700)?;
     ensure_dir(parent, 0o700)?;
-    atomic_write(&p, format!("{}
-", cert.trim()).as_bytes(), 0o600)?;
+    atomic_write(&p, format!("{}\n", cert.trim()).as_bytes(), 0o600)?;
     Ok(p)
 }
 
@@ -894,11 +875,9 @@ pub fn set_known_hosts_ca(
             ));
         }
     }
-    let mut out = lines.join("
-");
+    let mut out = lines.join("\n");
     if !out.is_empty() {
-        out.push('
-');
+        out.push('\n');
     }
     atomic_write(&kh, out.as_bytes(), 0o600)
 }
@@ -966,11 +945,9 @@ pub fn set_ssh_config_host(
         }
     }
 
-    let mut out = kept.join("
-");
+    let mut out = kept.join("\n");
     if !out.is_empty() {
-        out.push('
-');
+        out.push('\n');
     }
     atomic_write(&cfg, out.as_bytes(), 0o600)
 }
@@ -1155,7 +1132,7 @@ mod tests {
 
         ca.set_peer_access("peer1", "user", false, true, None).unwrap();
         let pf2 = fs::read_to_string(ca.principals_file("user").unwrap()).unwrap();
-        assert!(pf2.contains("restrict,command="/usr/bin/ammonite-linkd --ssh-relay peer1" peer1"));
+        assert!(pf2.contains("restrict,command=\"/usr/bin/ammonite-linkd --ssh-relay peer1\" peer1"));
 
         ca.set_peer_access("peer1", "user", false, false, Some(&user_pub))
             .unwrap();
@@ -1205,8 +1182,7 @@ mod tests {
         assert!(is_lan_ip(
             "100.64.1.5".parse().unwrap(),
             false,
-            "lan_subnets=100.64.0.0/10
-"
+            "lan_subnets=100.64.0.0/10\n"
         ));
     }
 }
