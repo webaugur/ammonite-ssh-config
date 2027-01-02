@@ -756,10 +756,32 @@ Power-button pairing prompts use the `chain-link-power-prompt` CSS class, which 
 
 ## Terminal profiles (Ptyxis)
 
-The user daemon maintains one Ptyxis profile for each paired machine that has a managed SSH config block and a Chain Link SSH user certificate. The profile is labeled with 🔗, a space, and the machine name, for example **🔗 Thumper**, and runs `ssh ammonite-link-<peer-id>`, which uses that machine's managed SSH entry. Enabling, disabling, pairing and removing hosts are reflected within about three seconds.
+The user daemon maintains one Ptyxis profile for each paired machine that has a managed SSH config block and a Chain Link SSH user certificate. The profile is labeled with 🔗, a space, and the machine name, for example **🔗 Thumper**, and runs `waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-<peer-id>`, which opens an interactive login shell through that machine's managed SSH entry and forwards Wayland windows. When forwarding is disabled, the profile runs `ssh ammonite-link-<peer-id>`. Enabling, disabling, pairing and removing hosts are reflected within about three seconds.
 
 Ptyxis stores profile identifiers in `org.gnome.Ptyxis` `profile-uuids`; each profile uses the relocatable `org.gnome.Ptyxis.Profile` schema at `/org/gnome/Ptyxis/Profiles/<uuid>/`. Chain Link records the identifiers it owns in `~/.local/share/ammonite-link/ptyxis-profiles.json` (under `XDG_DATA_HOME`). It appends new identifiers and changes or removes only recorded ones. User profiles keep their relative order, and `default-profile-uuid` is never written. New profiles initially copy appearance settings from the default profile. Chain Link waits until Ptyxis has created its first local profile before adding remote profiles, so a remote machine does not become the default.
 
 Ptyxis container providers are internal implementations for the local session and containers such as Podman; profiles are the external interface for adding entries to the new-tab menu. Ptyxis watches `profile-uuids` and updates its profile list without restarting.
 
 The integration is enabled by default. `ammonite-link ctl ptyxis off` disables it and removes only Chain Link's profiles; `ammonite-link ctl ptyxis on` enables it again, and `ammonite-link ctl ptyxis` shows the current setting. If Ptyxis or its schemas are not installed, the daemon skips the integration.
+
+## Automatic Wayland window forwarding (0.5.6, #128)
+
+ammonite-link depends on waypipe, so both ends of a connection between upgraded Chain Link machines have it. The Ubuntu 26.04 package is waypipe 0.11.0-1build1 from universe. waypipe(1) documents that "one can run waypipe ssh without a command (and thereby open a login shell)".
+
+The package installs an SSH wrapper at `/usr/lib/ammonite-link/bin/ssh`. `/etc/profile.d/ammonite-link-waypipe.sh` puts that directory first in PATH for login shells, `/usr/lib/environment.d/80-ammonite-link-waypipe.conf` does the same for systemd user sessions, and a fish vendor configuration covers fish. `/usr/bin/ssh` is not replaced.
+
+Only an interactive invocation of the form `ssh <alias>`, optionally with `-t` or `--`, is forwarded. Both standard input and standard output must be terminals, and the local session must have a Wayland display. The alias must exactly match an alias in a complete managed SSH block, the saved host must still be paired with SSH shell access, and its Chain Link user certificate must exist. The wrapper runs `ssh -G` without connecting. If the effective configuration differs from the managed destination, or specifies ProxyJump, ProxyCommand, BatchMode, a remote command, X11 forwarding, custom port forwards or no terminal, it uses ordinary SSH.
+
+All other invocations execute `/usr/bin/ssh` with the original arguments. This includes unpaired and SSH-only hosts, remote commands, scp, sftp, rsync, git, `-T`, BatchMode, jump hosts and redirected input. waypipe is always given an absolute SSH executable by the wrapper, which prevents recursive calls.
+
+Both the wrapper and the Terminal profiles use the same adapter. Terminal profiles name the adapter by absolute path, so they work immediately after the daemon restarts, even if the desktop session has not yet picked up the new PATH.
+
+The adapter sends a small POSIX shell program over the same SSH connection, so it also works when the remote machine has waypipe but an older Chain Link version. If waypipe is missing remotely, that program prints one line and starts the user's ordinary login shell. If waypipe is missing locally, the wrapper prints one line and starts ordinary SSH.
+
+### Single-instance applications and private D-Bus
+
+GNOME applications commonly register on the session D-Bus. If the application is already running in the remote user's desktop, a second launch activates that instance and opens its window on the remote screen. The forwarded login shell therefore starts inside `dbus-run-session`, after waypipe has set WAYLAND_DISPLAY. D-Bus services activated on the private bus inherit the forwarded display. The forwarded shell also clears DISPLAY and sets XDG_SESSION_TYPE=wayland so applications choose the forwarded Wayland display instead of the remote X server. The private bus ends when the forwarded shell exits. If dbus-run-session is unavailable, the login shell still starts with the forwarded display.
+
+Tradeoffs: the forwarded applications do not share the remote desktop's running applications, notifications, unlocked keyring, portals or other session services. Some of those services start again on the private bus, and some features, such as access to secrets already unlocked in the remote desktop session, may be unavailable or prompt again. Applications launched in the same forwarded shell still share that shell's private bus. This is not a security sandbox: the applications run as the same remote user and retain access to that user's files and system bus. Applications that use their own socket, launch through systemd user services, or explicitly reconnect to the remote session bus can still open on the remote screen. X11-only applications are not forwarded. Background applications close when the forwarded session ends.
+
+The feature is enabled by default. `ammonite-link ctl waypipe off` creates `~/.local/share/ammonite-link/waypipe-disabled` (under XDG_DATA_HOME) and changes Chain Link's Terminal profiles back to ordinary SSH; `ammonite-link ctl waypipe on` removes it and restores forwarding. The change applies to new connections. For one connection, run `/usr/bin/ssh <alias>` or `AMMONITE_LINK_WAYPIPE=0 ssh <alias>`.

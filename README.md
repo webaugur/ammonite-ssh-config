@@ -12,6 +12,12 @@ Chain Link is packaged as **ammonite-link**. It is the host-sharing app growing 
 - `ammonite-link ctl` lists the command-line controls. Headless machines are ready after first boot; see `/etc/ammonite-link/headless.conf` and docs/DESIGN.md.
 - Pairing secrets live in `~/.ssh/ammonite-link/` (0600 files).
 
+## Wayland windows over SSH
+
+From a local Wayland desktop, run `ssh thumper` or open the **🔗 Thumper** profile in Terminal (Ptyxis), where Thumper is a paired machine. Graphical Wayland applications started in that login shell appear on the local screen through waypipe, which ammonite-link installs as a dependency on both machines. Remote commands, file transfers and unpaired hosts use ordinary SSH.
+
+Forwarding is on by default. Use `ammonite-link ctl waypipe off` to disable it and `ammonite-link ctl waypipe on` to enable it. For a single ordinary connection, use `/usr/bin/ssh thumper`. After upgrading, log out and back in so desktop terminals pick up the SSH wrapper. See [docs/DESIGN.md](docs/DESIGN.md) for details and the private D-Bus session's tradeoffs.
+
 ## SSH key management
 
 SSH key manager for the Ammonite desktop, written in Rust with GTK4 and libadwaita.

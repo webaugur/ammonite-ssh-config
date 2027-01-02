@@ -53,6 +53,7 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl sharing on|off
   ammonite-link ctl receive on|off
   ammonite-link ctl ptyxis [on|off]
+  ammonite-link ctl waypipe [on|off]
   ammonite-link ctl pair PEER_OR_ADDRESS [CAPABILITY...]
   ammonite-link ctl pin REQUEST PIN
   ammonite-link ctl cancel|decline|block [REQUEST]
@@ -184,6 +185,8 @@ fn run(args: &[String]) -> Result<(), String> {
         [op @ ("sharing" | "receive"), v] => call(op, json!({"on": onoff(v)?}))?,
         ["ptyxis"] => call("ptyxis", json!({}))?,
         ["ptyxis", v] => call("ptyxis", json!({"on": onoff(v)?}))?,
+        ["waypipe"] => call("waypipe", json!({}))?,
+        ["waypipe", v] => call("waypipe", json!({"on": onoff(v)?}))?,
         ["pair", t, caps @ ..] => {
             let caps: Vec<String> = if caps.is_empty() {
                 let s = status()?;

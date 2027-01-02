@@ -60,16 +60,23 @@ for u in ssh.service sshd@.service; do
   install -D -m 644 data/ssh-ammonite-link.conf "$D/usr/lib/systemd/system/$u.d/ammonite-link.conf"
 done
 install -d -m 755 "$D/etc/ssh/sshd_config.d"
+install -D -m 755 data/ssh-wrapper "$D/usr/lib/ammonite-link/bin/ssh"
+install -D -m 755 data/waypipe-ssh "$D/usr/lib/ammonite-link/waypipe-ssh"
+ln -s waypipe-ssh "$D/usr/lib/ammonite-link/waypipe-session"
+install -D -m 644 data/ammonite-link-waypipe.sh "$D/etc/profile.d/ammonite-link-waypipe.sh"
+install -D -m 644 data/80-ammonite-link-waypipe.conf "$D/usr/lib/environment.d/80-ammonite-link-waypipe.conf"
+install -D -m 644 data/ammonite-link-waypipe.fish "$D/usr/share/fish/vendor_conf.d/ammonite-link-waypipe.fish"
 install -D -m 644 data/headless.conf "$D/etc/ammonite-link/headless.conf"
 install -D -m 644 data/doclog-source.toml "$D/usr/share/doclog/sources.d/ammonite-link.toml"
 install -m 644 docs/DESIGN.md "$D/usr/share/doc/$PKG/DESIGN.md"
 install -D -m 644 data/ammonite-ssh.service "$D/etc/avahi/services/ammonite-ssh.service"
-printf '%s\n' /etc/avahi/services/ammonite-ssh.service /etc/ammonite-link/headless.conf > "$D/DEBIAN/conffiles"
+printf '%s\n' /etc/avahi/services/ammonite-ssh.service /etc/ammonite-link/headless.conf /etc/profile.d/ammonite-link-waypipe.sh > "$D/DEBIAN/conffiles"
 install -m 644 README.md "$D/usr/share/doc/$PKG/README.md"
 install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Automatically forward Wayland windows over interactive SSH to paired machines with waypipe; disable with ammonite-link ctl waypipe off (webaugur/ammonite#128).
   * Add and remove Terminal (Ptyxis) profiles for paired machines; disable with ammonite-link ctl ptyxis off (webaugur/ammonite#126).
   * Remove the ssh.socket ordering that stopped SSH from starting at boot; order Chain Link key generation before sshd itself (webaugur/ammonite#123).
   * Reload SSH only when the SSH server is active.
@@ -121,7 +128,7 @@ Version: $DEBVER
 Architecture: $ARCH
 Maintainer: David L Norris <dave@webaugur.com>
 Installed-Size: $SIZE
-Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse (>= 0.12.0-2), avahi-daemon, pipewire-bin, polkitd, dbus
+Depends: $SHLIBS, openssh-client, adwaita-icon-theme, avahi-utils, iproute2, lan-mouse (>= 0.12.0-2), avahi-daemon, pipewire-bin, polkitd, dbus, dbus-daemon, python3, waypipe
 Recommends: freerdp3-sdl, gnome-remote-desktop, ammonite-doclog
 Provides: $OLD (= $DEBVER)
 Breaks: $OLD (<< $DEBVER)

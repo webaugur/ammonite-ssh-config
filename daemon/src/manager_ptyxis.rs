@@ -169,6 +169,10 @@ fn set_string(s: &gio::Settings, key: &str, value: &str) -> Result<bool> {
     Ok(true)
 }
 
+fn waypipe_disabled_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("waypipe-disabled")
+}
+
 fn load(path: &std::path::Path) -> Result<PtyxisState> {
     let state: PtyxisState = match std::fs::read(path) {
         Ok(data) => serde_json::from_slice(&data)
@@ -355,9 +359,19 @@ impl Manager {
                 .find(|a| **a == stable)
                 .or_else(|| aliases.iter().find(|a| a.eq_ignore_ascii_case(&label)))
                 .unwrap_or(&aliases[0]);
+            // Use the absolute adapter so Terminal gets forwarding, the private
+            // session bus and the remote fallback even before PATH is refreshed.
+            let command = if waypipe_disabled_path(&self.cfg.data)
+                .symlink_metadata()
+                .is_err()
+            {
+                format!("waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh {alias}")
+            } else {
+                format!("ssh {alias}")
+            };
             out.entry(l.peer_id.clone()).or_insert(Desired {
                 label: format!("🔗 {label}"),
-                command: format!("ssh {alias}"),
+                command,
             });
         }
         Ok(out)
@@ -391,6 +405,28 @@ impl Manager {
             "enabled": state.enabled,
             "profiles": state.owned.len(),
         }))
+    }
+
+    pub(super) fn waypipe_setting(self: &Arc<Self>, on: Option<bool>) -> Result<Value> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = waypipe_disabled_path(&self.cfg.data);
+        match on {
+            Some(false) => {
+                crate::fsutil::private_dir(&self.cfg.data)?;
+                write_private(&path, b"disabled\n")?;
+            }
+            Some(true) => match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Cannot enable Wayland forwarding: {e}")),
+            },
+            None => {}
+        }
+        if on.is_some() && self.cfg_ptyxis_allowed() {
+            let mut state = load(&self.ptyxis_path())?;
+            self.sync_ptyxis_with(&mut state, Ptyxis::installed(None))?;
+        }
+        Ok(json!({ "enabled": path.symlink_metadata().is_err() }))
     }
 
     fn cfg_ptyxis_allowed(&self) -> bool {
@@ -455,7 +491,40 @@ impl Manager {
         assert_eq!(p.profile(&uuid).string("label").as_str(), "🔗 Thumper");
         assert_eq!(
             p.profile(&uuid).string("custom-command").as_str(),
+            format!(
+                "waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-{peer}"
+            )
+        );
+
+        assert_eq!(
+            self.waypipe_setting(None).unwrap(),
+            json!({"enabled": true})
+        );
+        assert_eq!(
+            self.waypipe_setting(Some(false)).unwrap(),
+            json!({"enabled": false})
+        );
+        assert_eq!(
+            self.desired_ptyxis_profiles().unwrap()[peer].command,
             format!("ssh ammonite-link-{peer}")
+        );
+        self.sync_ptyxis_with(&mut state, Ptyxis::open(Some(&backend)))
+            .unwrap();
+        assert_eq!(
+            p.profile(&uuid).string("custom-command").as_str(),
+            format!("ssh ammonite-link-{peer}")
+        );
+        assert_eq!(
+            self.waypipe_setting(Some(true)).unwrap(),
+            json!({"enabled": true})
+        );
+        self.sync_ptyxis_with(&mut state, Ptyxis::open(Some(&backend)))
+            .unwrap();
+        assert_eq!(
+            p.profile(&uuid).string("custom-command").as_str(),
+            format!(
+                "waypipe --ssh-bin /usr/lib/ammonite-link/waypipe-session ssh ammonite-link-{peer}"
+            )
         );
 
         // Removing the saved host removes only its managed profile.

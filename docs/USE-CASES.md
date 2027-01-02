@@ -550,10 +550,19 @@ key. `from=` limits where the key can be used from and is the easy option.
 ### 16. Open a Terminal tab for a paired computer
 
 - Pair with Thumper from Tower.
-- In Terminal (Ptyxis), open the **new tab** dropdown and choose **🔗 Thumper**. The new tab runs SSH using Thumper's managed Chain Link SSH entry.
+- In Terminal (Ptyxis), open the **new tab** dropdown and choose **🔗 Thumper**. The new tab runs waypipe over SSH using Thumper's managed Chain Link SSH entry, so Wayland applications started there appear on the local screen.
 - Entries for **1**, **2**, and other profiles created by the user remain unchanged, as does the default profile.
 - Unpairing or removing Thumper removes its Chain Link profile.
 - To remove all Chain Link profiles from the dropdown, run `ammonite-link ctl ptyxis off`. Run `ammonite-link ctl ptyxis on` to restore them.
+
+### 17. Run a graphical application on a paired computer
+
+- From Tower's Wayland desktop, run `ssh thumper`, or open **🔗 Thumper** in Terminal.
+- In the remote shell, run for example `gnome-text-editor`. Its window appears on Tower.
+- The forwarded shell has its own D-Bus session, so an application already open on Thumper does not receive the new window.
+- `ssh thumper hostname`, `scp`, `rsync` and `git` use ordinary SSH.
+- If Thumper does not have waypipe, the session prints one line and opens an ordinary shell.
+- Disable forwarding with `ammonite-link ctl waypipe off`; restore it with `ammonite-link ctl waypipe on`.
 
 ## Prioritized changes
 

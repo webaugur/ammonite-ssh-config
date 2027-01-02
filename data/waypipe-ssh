@@ -1,0 +1,266 @@
+#!/usr/bin/python3
+# Chain Link automatic Wayland forwarding (webaugur/ammonite#128).
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+SSH = "/usr/bin/ssh"
+WAYPIPE = "/usr/bin/waypipe"
+LIB = "/usr/lib/ammonite-link"
+
+INNER = (
+    'unset DISPLAY WAYLAND_SOCKET; '
+    'XDG_SESSION_TYPE=wayland; export XDG_SESSION_TYPE; '
+    'AMMONITE_LINK_FORWARDED=1; export AMMONITE_LINK_FORWARDED; '
+    'if [ -x /usr/bin/dbus-run-session ] && [ -x /usr/bin/dbus-daemon ]; then '
+    'exec /usr/bin/dbus-run-session --dbus-daemon=/usr/bin/dbus-daemon -- "LOGINSHELL" -l; '
+    'fi; '
+    'exec "LOGINSHELL" -l'
+).replace("LOGINSHELL", "$" + "{SHELL:-/bin/sh}")
+
+OUTER = (
+    'cl_inner=$1; shift; '
+    'if [ -x /usr/bin/waypipe ]; then cl_wp=/usr/bin/waypipe; '
+    'elif command -v waypipe >/dev/null 2>&1; then cl_wp=waypipe; '
+    'else '
+    'echo "Chain Link: waypipe is not installed on the remote machine; opening a plain SSH session." >&2; '
+    'exec "LOGINSHELL" -l; '
+    'fi; '
+    'exec "$cl_wp" "$@" /bin/sh -c "$cl_inner" chain-link'
+).replace("LOGINSHELL", "$" + "{SHELL:-/bin/sh}")
+
+
+def plain(args):
+    os.execv(SSH, [SSH] + args)
+
+
+def data_dir(home):
+    base = os.environ.get("XDG_DATA_HOME", "")
+    if not os.path.isabs(base):
+        base = os.path.join(home, ".local", "share")
+    return os.path.join(base, "ammonite-link")
+
+
+def enabled(home):
+    return (
+        os.environ.get("AMMONITE_LINK_WAYPIPE") != "0"
+        and not os.path.lexists(os.path.join(data_dir(home), "waypipe-disabled"))
+    )
+
+
+def paired(home, alias):
+    sshdir = os.path.join(home, ".ssh")
+    with open(os.path.join(sshdir, "config"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    with open(os.path.join(sshdir, "ammonite-hosts.json"), encoding="utf-8") as f:
+        hosts = json.load(f)
+
+    peers = set()
+    for h in hosts:
+        link = h.get("link")
+        if isinstance(link, dict) and link.get("ssh_shell_access", False):
+            peer = link.get("peer_id", "")
+            if peer and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in peer):
+                peers.add(peer)
+
+    matches = []
+    for peer in sorted(peers):
+        begin = "# BEGIN ammonite-link " + peer
+        end = "# END ammonite-link " + peer
+        inside = False
+        block = []
+        for raw in lines:
+            line = raw.strip()
+            if line == begin:
+                inside = True
+                block = []
+            elif inside and line == end:
+                aliases = []
+                values = {}
+                for item in block:
+                    key, _, value = item.partition(" ")
+                    key = key.lower()
+                    if key == "host":
+                        aliases = value.split()
+                    elif key and not key.startswith("#"):
+                        values.setdefault(key, value.strip())
+                if alias in aliases:
+                    cert = os.path.join(sshdir, "ammonite-link", "certs", peer + "-cert.pub")
+                    if os.path.isfile(cert):
+                        matches.append((values, cert))
+                inside = False
+            elif inside:
+                block.append(line)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def compatible(alias, match):
+    values, cert = match
+    r = subprocess.run(
+        [SSH, "-G", alias],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        return False
+    cfg = {}
+    for line in r.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        cfg.setdefault(key, []).append(value)
+
+    def get(key, default=""):
+        return cfg.get(key, [default])[0]
+
+    if get("hostname").lower() != values.get("hostname", "").lower():
+        return False
+    if "user" in values and get("user") != values["user"]:
+        return False
+    if get("port", "22") != values.get("port", "22"):
+        return False
+    if cert not in cfg.get("certificatefile", []):
+        return False
+    for key in ("proxyjump", "proxycommand", "remotecommand"):
+        if get(key, "none") not in ("", "none"):
+            return False
+    for key in (
+        "batchmode",
+        "forwardx11",
+        "forwardx11trusted",
+        "stdinnull",
+        "clearallforwardings",
+        "forkafterauthentication",
+    ):
+        if get(key, "no") == "yes":
+            return False
+    if get("requesttty", "auto") in ("no", "false"):
+        return False
+    if get("sessiontype", "default") != "default":
+        return False
+    for key in ("localforward", "remoteforward", "dynamicforward"):
+        if cfg.get(key):
+            return False
+    return True
+
+
+def generated(args):
+    """Recognize waypipe's interactive login command, not explicit remote commands."""
+    if (
+        len(args) < 8
+        or args[0:2] != ["-t", "-R"]
+        or args[4:7] != ["--", "waypipe", "--login-shell"]
+        or args[-1] != "server"
+    ):
+        return None
+    return args[3]
+
+
+def remote_args(args):
+    remote = list(args[6:-1])
+    remote.remove("--login-shell")
+    out = ["/bin/sh", "-c", OUTER, "chain-link", INNER] + remote + ["server"]
+    return args[:5] + [" ".join(shlex.quote(a) for a in out)]
+
+
+def have_wayland():
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    if not display:
+        return False
+    if os.path.isabs(display):
+        path = display
+    else:
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+        if not runtime:
+            return False
+        path = os.path.join(runtime, display)
+    return os.path.exists(path)
+
+
+def socket_prefix():
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    prefix = os.path.join(runtime, "ammonite-waypipe")
+    # Unix socket paths are limited to 108 bytes; waypipe adds a suffix.
+    if runtime and os.path.isabs(runtime) and len(prefix.encode()) < 65:
+        return ["--socket", prefix]
+    return []
+
+
+def main():
+    args = sys.argv[1:]
+    mode = "ssh"
+    original = args
+    if os.path.basename(sys.argv[0]) == "waypipe-session":
+        mode = "terminal"
+    elif args and args[0] == "--ammonite-waypipe-public":
+        mode = "public-waypipe"
+        args = args[1:]
+        original = args
+
+    terminal_alias = None
+    alias = ""
+    try:
+        home = os.environ.get("HOME", "")
+        if mode in ("terminal", "public-waypipe"):
+            alias = generated(args)
+            if alias is None:
+                plain(original)
+            terminal_alias = alias
+            match = paired(home, alias) if home and enabled(home) else None
+            if match is not None and compatible(alias, match):
+                plain(remote_args(args))
+            if mode == "terminal":
+                plain([terminal_alias])
+            plain(original)
+            return
+
+        if not home or not os.isatty(0) or not os.isatty(1):
+            plain(args)
+        if len(args) == 1:
+            alias = args[0]
+        elif len(args) == 2 and args[0] in ("-t", "--"):
+            alias = args[1]
+        elif len(args) == 3 and args[:2] == ["-t", "--"]:
+            alias = args[2]
+        else:
+            plain(args)
+            return
+        if not alias or alias.startswith("-") or not enabled(home) or not have_wayland():
+            plain(args)
+        match = paired(home, alias)
+        if match is None or not compatible(alias, match):
+            plain(args)
+        if not os.access(WAYPIPE, os.X_OK):
+            print(
+                "Chain Link: waypipe is not installed on this machine; opening a plain SSH session.",
+                file=sys.stderr,
+            )
+            plain(args)
+    except (OSError, ValueError, TypeError, AttributeError):
+        if mode == "terminal" and terminal_alias:
+            plain([terminal_alias])
+        plain(original)
+
+    cmd = (
+        [WAYPIPE, "--ssh-bin", os.path.join(LIB, "waypipe-session")]
+        + socket_prefix()
+        + ["ssh"]
+        + args
+    )
+    try:
+        os.execv(WAYPIPE, cmd)
+    except OSError:
+        print(
+            "Chain Link: could not start waypipe; opening a plain SSH session.",
+            file=sys.stderr,
+        )
+        plain(args)
+
+
+if __name__ == "__main__":
+    main()

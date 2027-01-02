@@ -1664,6 +1664,13 @@ impl Manager {
                 };
                 return self.ptyxis_setting(on);
             }
+            "waypipe" => {
+                let on = match a.get("on") {
+                    Some(_) => Some(b()?),
+                    None => None,
+                };
+                return self.waypipe_setting(on);
+            }
             "ssh_passwords" => {
                 let on = a["on"].as_bool().ok_or("Use on or off.")?;
                 let ca = self
