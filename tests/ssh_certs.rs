@@ -97,8 +97,15 @@ fn run_ssh(
     known_hosts: &Path,
     cmd: &str,
 ) -> (bool, String, String) {
+    let tmp_home = known_hosts.parent().and_then(|p| p.parent()).unwrap_or(known_hosts);
     let out = Command::new("/usr/bin/ssh")
+        .env("HOME", tmp_home)
+        .env_remove("SSH_AUTH_SOCK")
         .args([
+            "-F",
+            "/dev/null",
+            "-o",
+            "GlobalKnownHostsFile=/dev/null",
             "-o",
             "BatchMode=yes",
             "-o",

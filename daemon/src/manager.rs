@@ -113,8 +113,11 @@ struct Request {
 pub const DEFAULT_ON: bool = true;
 
 pub fn on_lan(ip: IpAddr, loopback: bool) -> bool {
+    if loopback {
+        return ip.is_loopback();
+    }
     let conf = std::fs::read_to_string("/etc/ammonite-link/headless.conf").unwrap_or_default();
-    ammonite_ssh_config::ca::is_lan_ip(ip, loopback, &conf)
+    ammonite_ssh_config::ca::is_lan_ip(ip, false, &conf)
 }
 
 fn authorized_line(peer: &str, key: &str, shell: bool) -> Result<String> {
