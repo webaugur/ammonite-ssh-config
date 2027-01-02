@@ -81,3 +81,4 @@
 
 - 2027-01-02 (Indiana): Added docs/ARTICLE-chain-link.md, its PDF, and screenshots and the Graphviz flow chart in docs/screenshots/article/, for David's X article explaining how Chain Link works.
 - 2027-01-02 (Indiana, webaugur/ammonite#128): 0.5.6-1. Added automatic waypipe forwarding for interactive SSH to paired machines through a PATH wrapper, leaving /usr/bin/ssh unchanged. Terminal profiles and the wrapper share an adapter that gives each forwarded login shell a private D-Bus session and falls back within the same connection if remote waypipe is missing. Both profile.d and systemd environment.d set PATH because GNOME terminals inherit the user session environment. The disable setting is a local marker file, so SSH does not depend on the daemon.
+- 2027-01-02 (Indiana, webaugur/ammonite#128): Sandbox test showed every login passing through because Ubuntu defaults ForwardX11Trusted to yes. Check only ForwardX11, which actually enables X11 forwarding.
