@@ -78,3 +78,5 @@
 
 - 2027-01-02 (Indiana, webaugur/ammonite#126): Prefixed managed Ptyxis profile labels with 🔗 and a space, as David requested. Ownership remains based only on stored UUIDs.
 - 2027-01-02 (Indiana, webaugur/ammonite#126): Published Chain Link ammonite-link 0.5.5-1 and transitional ammonite-ssh-config 0.5.5-1 (source 6884966, gh-pages 763665158). 77 workspace tests passed in sandbox-gui. 180 debs, all 178 earlier ones kept; signatures good. Live Ptyxis checksums changed only because David was renaming his own profiles; no Chain Link profile was written to his live settings.
+
+- 2027-01-02 (Indiana): Added docs/ARTICLE-chain-link.md, its PDF, and screenshots and the Graphviz flow chart in docs/screenshots/article/, for David's X article explaining how Chain Link works.

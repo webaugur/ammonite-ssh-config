@@ -1,0 +1,48 @@
+digraph chain_link {
+  graph [
+    bgcolor="#fbfaf7", pad="0.45", nodesep="0.55", ranksep="0.36",
+    splines=true, fontname="Inter", fontsize=30, fontcolor="#1f2933",
+    labelloc=t, label="How Chain Link connects two computers\n",
+    dpi=192
+  ];
+  node [shape=box, style="rounded,filled", fontname="Inter", fontsize=16,
+        fillcolor="#eef3f7", color="#8da5b5", penwidth=1.5,
+        fontcolor="#1f2933", margin="0.25,0.13", width=5.4];
+  edge [color="#526574", fontname="Inter", fontsize=13, fontcolor="#3e4c59", penwidth=1.5, arrowsize=0.8];
+
+  discover [label=<<b>1. Discover</b><br/>Avahi announces Chain Link machines on the local network<br/>_ammonite-link._tcp · TCP 47820>];
+  request [label=<<b>2. Send a pairing request</b><br/>The receiving computer accepts pairing requests only from the LAN<br/>Both computers perform an X25519 key exchange>];
+  code [label=<<b>3. Compare the same six-digit code</b><br/>The other computer&#39;s power buttons are taken over before the prompt<br/>Desktop, GDM login screen, text console, and wall show the prompt>];
+  press [label=<<b>4. Press the other computer&#39;s power button</b><br/>One physical press within 30 seconds accepts the pairing<br/>No keyboard or mouse is needed on that computer>, fillcolor="#fde8e7", color="#c62828", penwidth=3, fontcolor="#8e1b1b"];
+  exchange [label=<<b>5. Exchange public keys</b><br/>Encrypted channel carries SSH host keys, user public keys,<br/>certificate authority keys, and the list of names and addresses>];
+  certs [label=<<b>6. Sign certificates in both directions</b><br/>Each computer&#39;s own SSH certificate authority signs the other&#39;s key>, fillcolor="#eaf2ec", color="#7fa88d"];
+  bootstrap [label=<<b>Bootstrap certificate</b><br/>Valid for 5 minutes<br/>Pinned to the peer&#39;s LAN IP address<br/>Issued and exchanged; not currently<br/>installed for SSH connections>, width=3.6, fillcolor="#f3f1ea", color="#b2aa94"];
+  normal [label=<<b>7. Install 24-hour certificates</b><br/>User and host certificates, SSH configuration,<br/>and one known-hosts entry for every alias<br/>Trust is based on keys, so VPN connections work>, width=4.4, fillcolor="#eaf2ec", color="#7fa88d"];
+  login [label=<<b>8. Log in with SSH</b><br/>ssh thumper   or open 🔗 Thumper in Terminal<br/>After a successful certificate login, password SSH is disabled>, fillcolor="#dcebe1", color="#4e8b65", penwidth=2];
+  renew [label=<<b>Renew automatically</b><br/>Before the certificate expires, the paired computers<br/>issue fresh certificates over their authenticated channel>, fillcolor="#eaf2ec", color="#7fa88d"];
+
+  refused [label=<<b>Request refused</b><br/>Outside the LAN, blocked,<br/>busy, or over the rate limit>, fillcolor="#f6eeee", color="#b99a9a", fontcolor="#5c3d3d", width=2.8];
+  declined [label=<<b>Declined or canceled</b><br/>From either computer<br/>No pairing is created>, fillcolor="#f6eeee", color="#b99a9a", fontcolor="#5c3d3d", width=2.8];
+  timeout [label=<<b>30-second timeout</b><br/>No button press<br/>Release the power buttons<br/>No pairing is created>, fillcolor="#f6eeee", color="#b99a9a", fontcolor="#5c3d3d", width=2.8];
+  rollback [label=<<b>Setup failed</b><br/>Both computers roll back<br/>the partial pairing<br/>You can try again>, fillcolor="#f6eeee", color="#b99a9a", fontcolor="#5c3d3d", width=2.8];
+
+  discover -> request;
+  request -> code [label="  LAN request"];
+  request -> refused [style=dashed, color="#a56b6b"];
+  code -> press;
+  code -> declined [style=dashed, color="#a56b6b"];
+  press -> timeout [label="  no press", style=dashed, color="#a56b6b"];
+  press -> exchange [label="  pressed"];
+  exchange -> certs;
+  certs -> bootstrap [style=dashed];
+  certs -> normal;
+  certs -> rollback [style=dashed, color="#a56b6b", label="  error"];
+  normal -> login;
+  login -> renew [dir=both, label="  later"];
+
+  {rank=same; request; refused;}
+  {rank=same; code; declined;}
+  {rank=same; press; timeout;}
+  {rank=same; bootstrap; normal;}
+  // Keep the main flow in a consistent order.
+}
