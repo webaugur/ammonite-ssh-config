@@ -831,3 +831,14 @@ David asked on 2027-01-02 to build PipeWire audio linking (webaugur/ammonite#83)
 - **Local PipeWire only.** The tunnel client is started with `XDG_RUNTIME_DIR` and `PIPEWIRE_RUNTIME_DIR` set to this daemon's runtime directory, and with `PIPEWIRE_REMOTE`, `PULSE_SERVER` and `PULSE_RUNTIME_PATH` removed, so it always attaches to this machine's own PipeWire.
 - **Lifetime.** A thread checks every 2 s. It reconnects with backoff (4 s up to 60 s) when the SSH connection or the tunnel client exits, and tears everything down when audio is turned off or the peer is unpaired. Child processes get PR_SET_PDEATHSIG so they do not outlive the daemon.
 - **Requirements.** The peer needs pipewire-pulse listening on `$XDG_RUNTIME_DIR/pulse/native`, which is the default on the GNOME desktop.
+
+## 24. Clipboard sharing and the shell extension (0.5.11)
+
+David reported on 2027-01-02 that screenshots and text copied on Thumper did not appear on Tower5810's clipboard (webaugur/ammonite#140).
+
+- **Path.** The GNOME Shell extension ammonite-link@webaugur.com watches the clipboard through St.Clipboard and reports copies to the daemon (Clipboard1.Add). The daemon sends them to every paired peer whose clipboard sharing is on and granted, over the authenticated Link channel. A received clip is stored in history and the daemon emits Clipboard1.Received; the extension reads it with Get and sets the clipboard.
+- **Cause.** The transfer worked: Thumper's screenshot and texts were in Tower5810's clipboard history. On Tower5810 the extension was installed but not enabled (missing from the user's enabled-extensions, while the system dconf default includes it). Without it nothing applies received clips and nothing captures local copies. Mutter does not offer the data-control protocol, so a background daemon cannot do this itself, and Lan Mouse 0.12 has no clipboard support.
+- **Fix.** Three seconds after start, on a desktop session and outside tests and the sandbox, ammonite-linkd checks org.gnome.shell enabled-extensions. If the extension is installed but not enabled, it calls org.gnome.Shell.Extensions EnableExtension once per user and records that in extension-enabled-once in its data directory, so a user who turns the extension off later is left alone and a message is logged instead.
+- **Held clips.** A clip received while no extension is attached is kept as pending and its Received signal is sent when the extension attaches (AttachNotifier true).
+- **Control.** ammonite-link ctl clipboard HOST [on|off] shows or sets the per-host clipboard toggle.
+- **Limits.** Text up to 1 MiB, PNG or JPEG images up to 10 MiB.

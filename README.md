@@ -66,3 +66,7 @@ replacement is kept under a separate name.
 
 The package installs `/etc/avahi/services/ammonite-ssh.service`, which announces
 SSH on port 22 through Avahi when avahi-daemon is installed.
+
+## Clipboard sharing (0.5.11)
+
+Clipboard sharing needs the Chain Link GNOME Shell extension on both computers. If it is installed but not enabled, ammonite-linkd enables it once; log out and back in if it does not start right away. ammonite-link ctl clipboard HOST [on|off] shows or changes clipboard sharing for one paired computer.
