@@ -420,7 +420,9 @@ impl Manager {
                 if line == format!("# END ammonite-link {}", l.peer_id) {
                     break;
                 }
-                block.push(line.trim().to_string());
+                if ammonite_ssh_config::mac_config::parse_mac_comment(line).is_none() {
+                    block.push(line.trim().to_string());
+                }
             }
         }
         let mut expected = vec![

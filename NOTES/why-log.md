@@ -69,3 +69,5 @@
 - 2027-01-01 (Indiana, webaugur/ammonite#123): 0.5.4-1. After a reboot Thumper had no sshd because ammonite-link-keygen.service was ordered before ssh.socket, creating a cycle through basic.target and sockets.target. Removed that ordering and added drop-ins so ssh.service and sshd@.service pull in key generation before starting. Reload SSH only if its server is active.
 
 - 2027-01-01 (Indiana, webaugur/ammonite#124, #115): Exchanged each paired host's full principal list during pairing and renewal, including peers' custom SSH aliases. Used that list for the host certificate, managed SSH config and @cert-authority entry; poll for address changes every 30 seconds and synchronize after daemon startup. Collapsed ctl hosts entries by Link identity, SSH host key, authenticated advertised names and explicit SSH Host alias groups.
+
+- 2027-01-01 (Indiana, webaugur/ammonite#125): Preserved Wake-on-LAN MAC comments when rewriting managed SSH Host blocks.

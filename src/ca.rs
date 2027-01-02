@@ -930,6 +930,7 @@ pub fn set_ssh_config_host(
 
     let mut kept = Vec::new();
     let mut skipping = false;
+    let mut mac_comments = Vec::new();
     for line in existing.lines() {
         if line.trim() == begin {
             skipping = true;
@@ -938,6 +939,8 @@ pub fn set_ssh_config_host(
         if skipping {
             if line.trim() == end {
                 skipping = false;
+            } else if crate::mac_config::parse_mac_comment(line).is_some() {
+                mac_comments.push(line.to_string());
             }
             continue;
         }
@@ -961,6 +964,7 @@ pub fn set_ssh_config_host(
             }
             kept.push(begin);
             kept.push(format!("Host {}", aliases.join(" ")));
+            kept.extend(mac_comments);
             kept.push(format!("    HostName {}", e.hostname));
             kept.push(format!("    User {}", e.user));
             if e.port != 22 {
@@ -1199,6 +1203,27 @@ mod tests {
         let cfg = fs::read_to_string(ssh.join("config")).unwrap();
         assert!(cfg.contains("Host thumper 10.0.0.30"));
         assert!(cfg.contains("CertificateFile "));
+        // Rewriting a managed block must retain Wake-on-LAN metadata.
+        let path = ssh.join("config");
+        let current = fs::read_to_string(&path).unwrap();
+        let mac = "    # ammonite-mac f8:b1:56:cc:79:14";
+        let mut lines: Vec<String> = current.lines().map(str::to_string).collect();
+        let end = lines.iter().position(|l| l == "# END ammonite-link peer1").unwrap();
+        lines.insert(end, mac.to_string());
+        fs::write(&path, lines.join(&char::from(10).to_string()) + &char::from(10).to_string()).unwrap();
+        set_ssh_config_host(
+            &ssh,
+            "peer1",
+            Some(&SshConfigEntry {
+                aliases: vec!["thumper".into(), "Thumper".into()],
+                hostname: "10.0.0.30".into(),
+                user: "user".into(),
+                port: 22,
+                identity_file: ssh.join("id_ed25519"),
+                certificate_file: user_cert_path(&ssh, "peer1").unwrap(),
+            }),
+        ).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(mac));
         set_ssh_config_host(&ssh, "peer1", None).unwrap();
         let cfg2 = fs::read_to_string(ssh.join("config")).unwrap();
         assert!(!cfg2.contains("thumper"));
