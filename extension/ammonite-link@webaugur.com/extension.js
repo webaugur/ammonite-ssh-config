@@ -92,7 +92,9 @@ export default class AmmoniteLinkExtension extends Extension {
         const act = op => this._call('Call', new GLib.Variant('(ss)', [op, JSON.stringify({request: p.request})]), null, LINK);
         n.addAction('Decline', () => act('decline'));
         n.addAction('Block This Device', () => act('block'));
+        let destroyed = false;
         n.connect('destroy', () => {
+            destroyed = true;
             GLib.idle_add_once(GLib.PRIORITY_DEFAULT, () => {
                 if (Main.messageTray.contains(source))
                     source.destroy();
@@ -134,21 +136,22 @@ export default class AmmoniteLinkExtension extends Extension {
         };
         place();
         const modeId = Main.sessionMode.connect('updated', place);
-        this._prompt = {id: p.request, n, overlay, modeId};
+        this._prompt = {id: p.request, n, overlay, modeId, destroyed: () => destroyed};
         source.addNotification(n);
         this._later('prompt', (p.seconds + 10) * 1000, () => this._dropPrompt(p.request));
     }
 
     _dropPrompt(id) {
         if (this._prompt && (!id || this._prompt.id === id)) {
-            const {n, overlay, modeId} = this._prompt;
+            const {n, overlay, modeId, destroyed} = this._prompt;
             this._prompt = null;
             Main.sessionMode.disconnect(modeId);
             const lm = Main.layoutManager;
             if (overlay.get_parent() === lm.uiGroup)
                 lm.removeChrome(overlay);
             overlay.destroy();
-            n.destroy();
+            if (!destroyed())
+                n.destroy();
         }
     }
 
