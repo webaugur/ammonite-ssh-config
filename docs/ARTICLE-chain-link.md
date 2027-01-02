@@ -135,11 +135,14 @@ Compare the codes and briefly press the other machine's power button.
 
 The source is at [github.com/webaugur/ammonite-ssh-config](https://github.com/webaugur/ammonite-ssh-config).
 
+## Graphical applications over SSH
+
+Automatic Wayland window forwarding with waypipe shipped in Chain Link 0.5.6-1. Open a 🔗 Terminal profile or run `ssh thumper` to a paired machine, then start a graphical Wayland application. Its window opens on the screen you are sitting at, much like `ssh -X` used to work with X11. Disable it with `ammonite-link ctl waypipe off`.
+
 ## What's next
 
-**These features are planned. None of them are built yet.**
+**The following features are planned. None of them are built yet.**
 
-- **Wayland windows over SSH.** I want to run a graphical application in a Chain Link SSH session or a 🔗 Terminal profile and have its window open automatically on my own screen. The plan is to use waypipe, so it works much like `ssh -X` used to with X11.
 - **Audio ([#83](https://github.com/webaugur/ammonite/issues/83)).** Sending audio from one paired computer to another over an encrypted connection.
 - **Screen sharing ([#84](https://github.com/webaugur/ammonite/issues/84)).** Viewing another computer's screen, as an option that stays off until enabled for that computer.
 - **Shared workspace ([#85](https://github.com/webaugur/ammonite/issues/85)).** Showing a paired computer as a workspace on the desktop, so switching workspaces switches to that computer.
