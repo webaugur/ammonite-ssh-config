@@ -72,11 +72,18 @@ fn signal(c: &gio::DBusConnection, iface: &str, sig: &str, arg: &str) {
 fn prompt(c: &gio::DBusConnection, shown: &Mutex<Shown>, p: &Pairing) {
     let mut s = shown.lock().unwrap();
     if s.attached {
-        if let Ok(j) = json(p) {
-            signal(c, LINK, "Prompt", &j);
+        match json(p) {
+            Ok(j) => match c.emit_signal(None, PATH, LINK, "Prompt", Some(&(j.as_str(),).to_variant())) {
+                Ok(()) => eprintln!("INFO: Pairing prompt {} sent to the GNOME Shell extension.", p.request),
+                Err(e) => eprintln!("WARN: Pairing prompt {} could not be sent to the GNOME Shell extension: {e}", p.request),
+            },
+            Err(e) => eprintln!("WARN: Pairing prompt {} could not be serialized: {e}", p.request),
         }
     } else if let Some(id) = notify::show(c, &p.title, &p.body, p.seconds) {
+        eprintln!("INFO: Pairing prompt {}: fallback notification shown (notification {id}).", p.request);
         s.fallback = Some((id, p.request.clone()));
+    } else {
+        eprintln!("WARN: Pairing prompt {} not shown: no GNOME Shell extension is attached and the fallback notification returned nothing.", p.request);
     }
 }
 

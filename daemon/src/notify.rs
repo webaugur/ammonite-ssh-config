@@ -23,10 +23,19 @@ pub fn show(c: &gio::DBusConnection, title: &str, body: &str, secs: u32) -> Opti
         (secs * 1000) as i32,
     )
         .to_variant();
-    bus::call(c, NAME, PATH, NAME, "Notify", Some(args), 3000)
-        .ok()?
-        .get::<(u32,)>()
-        .map(|x| x.0)
+    match bus::call(c, NAME, PATH, NAME, "Notify", Some(args), 3000) {
+        Ok(v) => match v.get::<(u32,)>() {
+            Some(x) => Some(x.0),
+            None => {
+                eprintln!("WARN: Pairing notification failed: unexpected reply from the notification service.");
+                None
+            }
+        },
+        Err(e) => {
+            eprintln!("WARN: Pairing notification failed: {e}");
+            None
+        }
+    }
 }
 
 pub fn notice(c: &gio::DBusConnection, title: &str, body: &str) {

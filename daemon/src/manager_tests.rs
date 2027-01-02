@@ -290,6 +290,18 @@ fn switches_and_scope() {
 }
 
 #[test]
+fn on_lan_normalizes_ipv4_mapped_addresses() {
+    assert!(on_lan("::ffff:10.0.0.113".parse().unwrap(), false));
+    assert!(!on_lan("::ffff:127.0.0.1".parse().unwrap(), false));
+    assert!(on_lan("::ffff:127.0.0.1".parse().unwrap(), true));
+    assert!(!on_lan("::ffff:10.0.0.113".parse().unwrap(), true));
+    assert_eq!(
+        peer_source(Some("::ffff:10.0.0.113".parse().unwrap())),
+        "::ffff:10.0.0.113 (IPv4-mapped IPv6)"
+    );
+}
+
+#[test]
 fn input_follows_pairing() {
     let (a, b) = (node_with("A", Fake::default(), 30, true), node_with("B", Fake::default(), 30, true));
     a.m.pair(&format!("127.0.0.1:{}", b.m.status().port), vec!["input".into(), "clipboard".into()]).unwrap();

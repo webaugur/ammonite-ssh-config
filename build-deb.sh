@@ -66,6 +66,8 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Log incoming pairing requests, drops, confirmation helper results and notification failures (webaugur/ammonite#119).
+  * Treat IPv4-mapped IPv6 addresses as their IPv4 addresses in LAN checks.
   * Short-lived SSH certificates (per-machine user/host CAs, automatic 24h renewal, KRL revocation, verified password-auth disable, optional per-host IP restriction).
   * Non-blocking Wake-on-LAN with exponential backoff, Cancel button and desktop notifications (webaugur/ammonite#114).
   * Assume headless: run from boot on every install and accept input without a desktop.

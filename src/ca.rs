@@ -1002,6 +1002,7 @@ pub fn configured_lan_subnets(conf: &str) -> Vec<IpNet> {
 
 /// True if ip is allowed to initiate a pairing / power-button request.
 pub fn is_lan_ip(ip: IpAddr, loopback: bool, conf: &str) -> bool {
+    let ip = ip.to_canonical();
     if loopback {
         return ip.is_loopback();
     }
@@ -1184,5 +1185,17 @@ mod tests {
             false,
             "lan_subnets=100.64.0.0/10\n"
         ));
+    }
+    #[test]
+    fn ipv4_mapped_ipv6_uses_ipv4_lan_rules() {
+        for ip in ["::ffff:10.0.0.113", "::ffff:192.168.1.5", "::ffff:169.254.1.2"] {
+            assert!(is_lan_ip(ip.parse().unwrap(), false, ""), "{ip}");
+        }
+        for ip in ["::ffff:8.8.8.8", "::ffff:127.0.0.1", "2001:db8::1"] {
+            assert!(!is_lan_ip(ip.parse().unwrap(), false, ""), "{ip}");
+        }
+        assert!(is_lan_ip("::ffff:100.64.1.5".parse().unwrap(), false, "lan_subnets=100.64.0.0/10\n"));
+        assert!(is_lan_ip("::ffff:127.0.0.1".parse().unwrap(), true, ""));
+        assert!(!is_lan_ip("::ffff:10.0.0.113".parse().unwrap(), true, ""));
     }
 }

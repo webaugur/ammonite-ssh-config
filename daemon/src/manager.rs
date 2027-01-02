@@ -113,11 +113,23 @@ struct Request {
 pub const DEFAULT_ON: bool = true;
 
 pub fn on_lan(ip: IpAddr, loopback: bool) -> bool {
+    let ip = ip.to_canonical();
     if loopback {
         return ip.is_loopback();
     }
     let conf = std::fs::read_to_string("/etc/ammonite-link/headless.conf").unwrap_or_default();
     ammonite_ssh_config::ca::is_lan_ip(ip, false, &conf)
+}
+
+fn peer_source(from: Option<IpAddr>) -> String {
+    match from {
+        Some(IpAddr::V6(v)) if v.to_ipv4_mapped().is_some() => {
+            format!("{} (IPv4-mapped IPv6)", v)
+        }
+        Some(ip) if ip.is_ipv4() => format!("{ip} (IPv4)"),
+        Some(ip) => format!("{ip} (IPv6)"),
+        None => "unknown peer (no IP address)".into(),
+    }
 }
 
 fn authorized_line(peer: &str, key: &str, shell: bool) -> Result<String> {
@@ -439,12 +451,16 @@ impl Manager {
     fn spawn_conn(self: &Arc<Self>, s: Stream, from: Option<IpAddr>, relay: Option<String>) {
         if self.conns.fetch_add(1, Ordering::SeqCst) >= 16 {
             self.conns.fetch_sub(1, Ordering::SeqCst);
+            eprintln!(
+                "WARN: Connection from {} dropped: connection limit (16) reached.",
+                peer_source(from)
+            );
             return;
         }
         let me = self.clone();
         std::thread::spawn(move || {
             if let Err(e) = me.handle(s, from, relay) {
-                eprintln!("Connection ended: {e}");
+                eprintln!("WARN: Connection ended: peer {}: {e}", peer_source(from));
             }
             me.conns.fetch_sub(1, Ordering::SeqCst);
         });
@@ -474,6 +490,10 @@ impl Manager {
         relay: Option<String>,
     ) -> Result<()> {
         if !self.lock().set.sharing {
+            eprintln!(
+                "WARN: Connection from {} dropped: sharing is off.",
+                peer_source(from)
+            );
             return Ok(());
         }
         let until = after(5);
@@ -486,19 +506,52 @@ impl Manager {
         match first {
             First::Pair { .. } => match from {
                 Some(ip) if only.is_none() && on_lan(ip, self.cfg.loopback) => {
-                    self.incoming(w, &raw, ip, until)
+                    eprintln!(
+                        "INFO: Incoming pairing request from {}.",
+                        peer_source(from)
+                    );
+                    self.incoming(w, &raw, ip.to_canonical(), until)
                 }
-                _ => Ok(()),
+                _ => {
+                    let reason = if from.is_none() {
+                        if only.is_some() {
+                            "request arrived through the relay without an IP address"
+                        } else {
+                            "sender IP address is unknown"
+                        }
+                    } else if only.is_some() {
+                        "request arrived through the relay; pairing requires a direct connection"
+                    } else {
+                        "sender is not on the local network"
+                    };
+                    eprintln!(
+                        "WARN: Incoming pairing request from {} dropped: {reason}.",
+                        peer_source(from)
+                    );
+                    Ok(())
+                }
             },
             First::Open { from: peer, to, .. } => {
                 if only.is_some_and(|o| o != peer) {
+                    eprintln!(
+                        "WARN: Connection from {} dropped: relay identity does not match sender.",
+                        peer_source(from)
+                    );
                     return Ok(());
                 }
                 let (id, secrets) = self.identity()?;
                 if to != crypto::id_of(&id.public()) {
+                    eprintln!(
+                        "WARN: Connection from {} dropped: addressed to a different computer.",
+                        peer_source(from)
+                    );
                     return Ok(());
                 }
                 let Some((_, l)) = self.by_peer(&peer) else {
+                    eprintln!(
+                        "WARN: Connection from {} dropped: sender is not paired.",
+                        peer_source(from)
+                    );
                     return Ok(());
                 };
                 let key = secrets.get(l.secret_ref.as_deref().unwrap_or(""))?;
@@ -580,27 +633,48 @@ impl Manager {
         until: Instant,
     ) -> Result<()> {
         let addr = ip.to_string();
+        let failed = |stage: &'static str| {
+            move |e: String| {
+                eprintln!("WARN: Incoming pairing from {ip} failed during {stage}: {e}");
+                e
+            }
+        };
         {
             let mut i = self.lock();
             if !i.set.receive || i.set.blocked.iter().any(|b| b.address == addr) {
+                let reason = if !i.set.receive {
+                    "receiving pairing requests is off"
+                } else {
+                    "sender address is blocked"
+                };
+                eprintln!("WARN: Incoming pairing from {ip} dropped: {reason}.");
                 return Ok(());
             }
             if i.session.is_some() {
                 drop(i);
+                eprintln!("WARN: Incoming pairing from {ip} refused: another pairing is in progress.");
                 proto::refuse(&mut w, "busy");
                 return Ok(());
             }
-            if i.limits.handshake(&addr, self.now()).is_err() {
+            if let Err(e) = i.limits.handshake(&addr, self.now()) {
+                eprintln!("WARN: Incoming pairing from {ip} dropped: handshake rate limit ({e}).");
                 return Ok(());
             }
         }
         let Some(conf) = self.cfg.confirmer.clone() else {
+            eprintln!("WARN: Incoming pairing from {ip} dropped: no confirmation helper is configured.");
             return Ok(());
         };
-        let probe = conf
-            .probe()
-            .map_err(|e| format!("Pairing request refused: {e}"))?;
-        let (id, _) = self.identity()?;
+        let probe = conf.probe().map_err(|e| {
+            eprintln!("WARN: Incoming pairing from {ip} refused: power-button helper probe failed: {e}");
+            format!("Pairing request refused: {e}")
+        })?;
+        eprintln!(
+            "INFO: Incoming pairing from {ip}: helper mode={}, power button available={}.",
+            if probe.headless { "headless" } else { "desktop" },
+            probe.button
+        );
+        let (id, _) = self.identity().map_err(failed("loading identity"))?;
         let port = self.status().port;
         let mut a = proto::respond(
             &mut w,
@@ -610,22 +684,28 @@ impl Manager {
             &self.cfg.host,
             port,
             until,
-        )?;
+        )
+        .map_err(failed("handshake"))?;
         let peer = crypto::id_of(&a.peer_key);
         let avail = self.available();
         if a.caps.iter().any(|c| !avail.contains(c)) {
+            eprintln!("WARN: Incoming pairing from {ip} refused: requested capabilities are unavailable.");
             proto::refuse(&mut w, "unavailable");
             return Ok(());
         }
         if self.by_peer(&peer).is_some() {
+            eprintln!("WARN: Incoming pairing from {ip} refused: computer is already paired.");
             proto::refuse(&mut w, "paired");
             return Ok(());
         }
         {
             let mut i = self.lock();
-            if i.set.blocked.iter().any(|b| b.id == peer)
-                || i.limits.admit(&addr, &peer, self.now()).is_err()
-            {
+            if i.set.blocked.iter().any(|b| b.id == peer) {
+                eprintln!("WARN: Incoming pairing from {ip} dropped: sender device is blocked.");
+                return Ok(());
+            }
+            if let Err(e) = i.limits.admit(&addr, &peer, self.now()) {
+                eprintln!("WARN: Incoming pairing from {ip} dropped: prompt rate limit ({e}).");
                 return Ok(());
             }
         }
@@ -653,7 +733,8 @@ impl Manager {
         describe(&mut p);
         let ctl = match self.begin(p.clone()) {
             Ok(c) => c,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("WARN: Incoming pairing from {ip} refused: {e}");
                 proto::refuse(&mut w, "busy");
                 return Ok(());
             }
@@ -662,20 +743,35 @@ impl Manager {
         let verdict = (|| -> std::result::Result<(), (&'static str, Outcome)> {
             let helper = conf
                 .start(&req, self.cfg.window, probe.button, &prompt)
-                .map_err(|_| ("unavailable", Outcome::Expired))?;
+                .map_err(|e| {
+                    eprintln!("WARN: Incoming pairing from {ip}: could not start confirmation helper: {e}");
+                    ("unavailable", Outcome::Expired)
+                })?;
+            eprintln!(
+                "INFO: Incoming pairing from {ip}: confirmation helper started, method={}, window={} s.",
+                p.method, self.cfg.window
+            );
             if !probe.headless {
                 (self.events)(Event::Prompt(p.clone()));
+            } else {
+                eprintln!(
+                    "WARN: Incoming pairing from {ip}: desktop prompt not shown because the helper reported headless mode; the helper sends the prompt to the console."
+                );
             }
             self.changed();
             w.send(&Msg::Method {
                 pin: !probe.button,
                 secs: self.cfg.window,
             })
-            .map_err(|_| ("cancelled", Outcome::Expired))?;
+            .map_err(|e| {
+                eprintln!("WARN: Incoming pairing from {ip}: could not send pairing method to sender: {e}");
+                ("cancelled", Outcome::Expired)
+            })?;
             let end = after(self.cfg.window as u64);
             loop {
                 match ctl.try_recv() {
                     Ok(Ctl::Block) => {
+                        eprintln!("WARN: Incoming pairing from {ip}: user blocked the sender.");
                         let _ = self.block(Blocked {
                             id: peer.clone(),
                             address: addr.clone(),
@@ -683,37 +779,73 @@ impl Manager {
                         });
                         return Err(("declined", Outcome::Declined));
                     }
-                    Ok(Ctl::Decline | Ctl::Cancel) => return Err(("declined", Outcome::Declined)),
+                    Ok(Ctl::Decline | Ctl::Cancel) => {
+                        eprintln!("WARN: Incoming pairing from {ip}: declined or cancelled locally.");
+                        return Err(("declined", Outcome::Declined));
+                    }
                     _ => {}
                 }
                 match helper.try_recv() {
-                    Ok(Ok(r)) if r == "pressed" && probe.button => return Ok(()),
-                    Ok(Ok(r)) if r == "timeout" => return Err(("timeout", Outcome::Expired)),
-                    Ok(Ok(_)) => return Err(("cancelled", Outcome::Expired)),
+                    Ok(Ok(r)) if r == "pressed" && probe.button => {
+                        eprintln!("INFO: Incoming pairing from {ip}: confirmation helper result: power button pressed.");
+                        return Ok(());
+                    }
+                    Ok(Ok(r)) if r == "timeout" => {
+                        eprintln!("WARN: Incoming pairing from {ip}: confirmation helper result: timeout.");
+                        return Err(("timeout", Outcome::Expired));
+                    }
+                    Ok(Ok(r)) => {
+                        eprintln!("WARN: Incoming pairing from {ip}: confirmation helper result {r:?}; cancelling.");
+                        return Err(("cancelled", Outcome::Expired));
+                    }
                     Ok(Err(e)) => {
-                        eprintln!("Confirmation failed: {e}");
+                        eprintln!("WARN: Incoming pairing from {ip}: Confirmation failed: {e}");
                         return Err(("unavailable", Outcome::Expired));
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        eprintln!("WARN: Incoming pairing from {ip}: confirmation helper disconnected without a result.");
                         return Err(("unavailable", Outcome::Expired))
                     }
                     Err(_) => {}
                 }
                 if Instant::now() > end + Duration::from_secs(if probe.button { 5 } else { 0 }) {
+                    eprintln!("WARN: Incoming pairing from {ip}: pairing window expired.");
                     return Err(("timeout", Outcome::Expired));
                 }
                 match w.poll(Duration::from_millis(50)) {
                     Got::Idle => {}
                     Got::Frame(f) if !probe.button => {
-                        let m = decode::<Msg>(&f).map_err(|_| ("cancelled", Outcome::Expired))?;
+                        let m = decode::<Msg>(&f).map_err(|e| {
+                            eprintln!("WARN: Incoming pairing from {ip}: invalid PIN message: {e}");
+                            ("cancelled", Outcome::Expired)
+                        })?;
                         return match proto::pin_respond(&mut w, &mut a, &p.pin, m, after(5)) {
                             // The session must still be allowed to accept.
-                            Ok(true) if conf.probe().is_ok() => Ok(()),
-                            Ok(true) => Err(("unavailable", Outcome::Expired)),
-                            _ => Err(("pin", Outcome::Declined)),
+                            Ok(true) => match conf.probe() {
+                                Ok(_) => Ok(()),
+                                Err(e) => {
+                                    eprintln!("WARN: Incoming pairing from {ip}: PIN accepted, but helper probe refused the session: {e}");
+                                    Err(("unavailable", Outcome::Expired))
+                                }
+                            },
+                            Ok(false) => {
+                                eprintln!("WARN: Incoming pairing from {ip}: PIN verification failed.");
+                                Err(("pin", Outcome::Declined))
+                            }
+                            Err(e) => {
+                                eprintln!("WARN: Incoming pairing from {ip}: PIN exchange failed: {e}");
+                                Err(("pin", Outcome::Declined))
+                            }
                         };
                     }
-                    _ => return Err(("cancelled", Outcome::Expired)),
+                    Got::Closed => {
+                        eprintln!("WARN: Incoming pairing from {ip}: sender closed the connection before confirmation.");
+                        return Err(("cancelled", Outcome::Expired));
+                    }
+                    Got::Frame(_) => {
+                        eprintln!("WARN: Incoming pairing from {ip}: sender sent an unexpected message while waiting for the power button.");
+                        return Err(("cancelled", Outcome::Expired));
+                    }
                 }
             }
         })();
@@ -723,6 +855,7 @@ impl Manager {
         }
         match verdict {
             Err((why, o)) => {
+                eprintln!("WARN: Incoming pairing from {ip} ended without pairing: {why}.");
                 proto::refuse(&mut w, why);
                 self.lock().limits.record(&addr, &peer, o, self.now());
                 let state = match why {
@@ -738,8 +871,14 @@ impl Manager {
                 match proto::send_accept(&mut w, &a)
                     .and_then(|_| self.complete(&mut w, &a, ip, false, probe.button))
                 {
-                    Ok(h) => self.finish("paired", &format!("Paired with {}.", a.peer.name), &h),
-                    Err(e) => self.finish("failed", &e, ""),
+                    Ok(h) => {
+                        eprintln!("INFO: Incoming pairing from {ip}: paired.");
+                        self.finish("paired", &format!("Paired with {}.", a.peer.name), &h)
+                    }
+                    Err(e) => {
+                        eprintln!("WARN: Incoming pairing from {ip}: confirmation succeeded, but completing pairing failed: {e}");
+                        self.finish("failed", &e, "")
+                    }
                 }
             }
         }
