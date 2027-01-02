@@ -171,10 +171,10 @@ def main():
     ha, hb = a.state("paired"), b.state("paired")
     check(ha and hb, "power button press paired both sides")
     stop(ui)
-    ak = read(os.environ["HOME"] + "/.ssh/authorized_keys")
-    # Power-button pairing grants SSH shell access by default (DESIGN.md), so the
-    # peer key is a plain key tagged ammonite-link:<peer>, not a restricted relay key.
-    check(ak.strip() != "" and not ak.startswith("restrict,") and " ammonite-link:" in ak, "SSH key installed for shell access after power-button pairing")
+    # Since short-lived SSH certificates (499b1b2) pairing grants access through
+    # the user certificate and the root helper, not an authorized_keys line.
+    certs = os.listdir(os.environ["HOME"] + "/.ssh/ammonite-link/certs")
+    check(any(c.endswith("-cert.pub") for c in certs), "SSH user certificate installed after power-button pairing")
     check(a.call("ping", host=ha["host_id"])["reply"] == "ok", "authenticated channel works")
     rpc(a.c, "Clipboard1", "Add", GLib.Variant("(sayas)", ("text/plain", b"from alpha", [])))
     check(until(lambda: "from alpha" in rpc(b.c, "Clipboard1", "List", GLib.Variant("(su)", ("", 10)))[0]), "clipboard synced to the peer")
