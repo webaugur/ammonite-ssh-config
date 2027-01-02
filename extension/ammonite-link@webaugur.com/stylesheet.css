@@ -15,3 +15,6 @@
 .chain-link-power-prompt {
     border: 3px solid #e01b24 !important;
 }
+
+.chain-link-menu .chain-link-row,
+.chain-link-menu .chain-link-row:hover { background-color: transparent; box-shadow: none; }

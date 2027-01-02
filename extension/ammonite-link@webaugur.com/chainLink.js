@@ -217,11 +217,11 @@ export class ChainLinkMenu {
         Main.layoutManager.uiGroup.set_child_above_sibling(tip, null);
         const [, width] = tip.get_preferred_width(-1);
         const [, height] = tip.get_preferred_height(width);
-        const monitor = Main.layoutManager.findMonitorForActor?.(actor) ?? Main.layoutManager.primaryMonitor;
-        let left = x + actor.width / 2 - width / 2;
+        const monitor = Main.layoutManager.primaryMonitor;
+        let left = x + actor.width - width;
         let top = y + actor.height + 4;
         if (monitor) {
-            left = Math.max(monitor.x, Math.min(left, monitor.x + monitor.width - width));
+            left = Math.max(monitor.x + 4, Math.min(left, monitor.x + monitor.width - width - 16));
             if (top + height > monitor.y + monitor.height)
                 top = y - height - 4;
         }
@@ -277,7 +277,9 @@ export class ChainLinkMenu {
     }
 
     _row(m) {
-        const row = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        const row = new PopupMenu.PopupBaseMenuItem({reactive: true, can_focus: false, style_class: 'chain-link-row'});
+        // Only the buttons perform actions; keep the row itself visually enabled.
+        row.activate = () => {};
         const text = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
