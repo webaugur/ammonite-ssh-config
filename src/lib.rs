@@ -2,6 +2,7 @@
 //! on `Store` without changing how key files are written.
 pub mod account;
 pub mod authorized;
+pub mod ca;
 pub mod discovery;
 pub mod hosts;
 pub mod link;

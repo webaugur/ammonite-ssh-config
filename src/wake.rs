@@ -8,6 +8,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -488,4 +489,151 @@ pub fn prepare(
     reconcile(store, host, live.as_deref(), &mut |old, new| {
         interaction.hardware_changed(host, old, new)
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeOutcome {
+    Awake,
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BackoffTiming {
+    pub initial: Duration,
+    pub max_interval: Duration,
+    pub timeout: Duration,
+}
+
+pub const DEFAULT_BACKOFF: BackoffTiming = BackoffTiming {
+    initial: Duration::from_secs(2),
+    max_interval: Duration::from_secs(60),
+    timeout: Duration::from_secs(15 * 60),
+};
+
+/// Send one Wake-on-LAN burst for a host using its resolved broadcast targets.
+pub fn send_for_host(store: &Store, host: &Host, mac: &str) -> Result<()> {
+    if std::env::var("AMMONITE_WAKE_DRY_RUN")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let targets = wake_targets(store, host);
+    send_burst(mac, &targets, Duration::from_millis(350))
+}
+
+fn sleep_cancellable(d: Duration, cancel: &AtomicBool) -> bool {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        if cancel.load(Ordering::SeqCst) {
+            return true;
+        }
+        let rem = end.saturating_duration_since(Instant::now());
+        std::thread::sleep(rem.min(Duration::from_millis(100)));
+    }
+    cancel.load(Ordering::SeqCst)
+}
+
+/// Wake a host with exponential backoff (2s, 4s, 8s... capped at max_interval,
+/// giving up after timeout) and immediate cancellation support.
+pub fn wake_with_backoff(
+    mac: &str,
+    timing: BackoffTiming,
+    cancel: &AtomicBool,
+    probe: &mut dyn FnMut() -> bool,
+    send: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<WakeOutcome> {
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(WakeOutcome::Cancelled);
+    }
+    if probe() {
+        return Ok(WakeOutcome::Awake);
+    }
+    send(mac)?;
+    let start = Instant::now();
+    let mut interval = timing.initial.max(Duration::from_millis(10));
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(WakeOutcome::Cancelled);
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timing.timeout {
+            return Ok(WakeOutcome::TimedOut);
+        }
+        let wait = interval.min(timing.timeout.saturating_sub(elapsed));
+        if sleep_cancellable(wait, cancel) {
+            return Ok(WakeOutcome::Cancelled);
+        }
+        if probe() {
+            return Ok(WakeOutcome::Awake);
+        }
+        if start.elapsed() >= timing.timeout {
+            return Ok(WakeOutcome::TimedOut);
+        }
+        let _ = send(mac);
+        interval = (interval * 2).min(timing.max_interval);
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn backoff_wakes_and_cancels() {
+        let cancel = AtomicBool::new(false);
+        let mut probes = 0u32;
+        let mut sends = 0u32;
+        let t = BackoffTiming {
+            initial: Duration::from_millis(10),
+            max_interval: Duration::from_millis(40),
+            timeout: Duration::from_secs(2),
+        };
+        let r = wake_with_backoff(
+            "aa:bb:cc:dd:ee:ff",
+            t,
+            &cancel,
+            &mut || {
+                probes += 1;
+                probes >= 3
+            },
+            &mut |_| {
+                sends += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(r, WakeOutcome::Awake);
+        assert!(sends >= 1);
+
+        // Immediate cancel
+        let cancel2 = AtomicBool::new(true);
+        let r2 = wake_with_backoff(
+            "aa:bb:cc:dd:ee:ff",
+            t,
+            &cancel2,
+            &mut || false,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(r2, WakeOutcome::Cancelled);
+
+        // Timeout
+        let cancel3 = AtomicBool::new(false);
+        let t3 = BackoffTiming {
+            initial: Duration::from_millis(15),
+            max_interval: Duration::from_millis(30),
+            timeout: Duration::from_millis(60),
+        };
+        let r3 = wake_with_backoff(
+            "aa:bb:cc:dd:ee:ff",
+            t3,
+            &cancel3,
+            &mut || false,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(r3, WakeOutcome::TimedOut);
+    }
 }

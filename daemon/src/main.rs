@@ -1,4 +1,5 @@
 use ammonite_linkd::clipboard::{self, Added, History, Limits};
+use ammonite_linkd::ca_client::{CaClient, HelperCa};
 use ammonite_linkd::confirm::{Confirmer, Helper};
 use ammonite_linkd::manager::{self, Event, Manager};
 use ammonite_linkd::{crypto, firstboot, fsutil, input, notify, search, Result};
@@ -304,6 +305,10 @@ fn run() -> Result<()> {
         .as_deref()
         .and_then(|a| Helper::new(a).ok())
         .map(|h| Arc::new(h) as Arc<dyn Confirmer>);
+    let ca: Option<Arc<dyn CaClient>> = bus_addr
+        .as_deref()
+        .and_then(|a| HelperCa::new(a).ok())
+        .map(|h| Arc::new(h) as Arc<dyn CaClient>);
     let shown: Arc<Mutex<Shown>> = Arc::default();
     let (tx, rx) = mpsc::channel::<(String, Vec<u8>)>();
     let tx = Mutex::new(tx);
@@ -355,6 +360,7 @@ fn run() -> Result<()> {
             input: mouse,
             lan_mouse_cert: Some(cfg_home.join("lan-mouse/lan-mouse.pem")),
             host_key: "/etc/ssh/ssh_host_ed25519_key.pub".into(),
+            ca,
         },
         move |e| match e {
             Event::Changed => emit(&c2, LINK, "Changed"),
@@ -448,76 +454,3 @@ fn run() -> Result<()> {
                 if let Some((n, _, new)) = sig.parameters.get::<(String, String, String)>() {
                     if new.is_empty() && s.notifier.borrow().as_deref() == Some(n.as_str()) {
                         *s.notifier.borrow_mut() = None;
-                        sh.lock().unwrap().attached = false;
-                    }
-                }
-            },
-        )
-    };
-    let _acted = {
-        let (s, sh) = (state.clone(), shown.clone());
-        conn.subscribe_to_signal(
-            Some(notify::NAME),
-            Some(notify::NAME),
-            Some("ActionInvoked"),
-            Some(notify::PATH),
-            None,
-            gio::DBusSignalFlags::NONE,
-            move |sig| {
-                if let Some((id, act)) = sig.parameters.get::<(u32, String)>() {
-                    let f = sh.lock().unwrap().fallback.clone();
-                    if let Some((fid, req)) = f {
-                        if fid == id && (act == "decline" || act == "block") {
-                            let _ = s.link.call(&act, &serde_json::json!({ "request": req }));
-                        }
-                    }
-                }
-            },
-        )
-    };
-
-    let pending = Rc::new(Cell::new(false));
-    let monitor = gio::File::for_path(state.store.dir())
-        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
-        .map_err(|err| eprintln!("Cannot watch the SSH directory: {err}"))
-        .ok();
-    if let Some(m) = &monitor {
-        let (s, c) = (state.clone(), conn.clone());
-        m.connect_changed(move |_, _, _, _| {
-            if pending.replace(true) {
-                return;
-            }
-            let (s, c, p) = (s.clone(), c.clone(), pending.clone());
-            glib::timeout_add_local_once(Duration::from_millis(500), move || {
-                p.set(false);
-                if let Err(err) = s.refresh(&c) {
-                    eprintln!("Cannot export hosts: {err}");
-                }
-            });
-        });
-    }
-    {
-        // Hourly expiry, and a catch-up for included config files outside ~/.ssh.
-        let (s, c) = (state.clone(), conn.clone());
-        glib::timeout_add_seconds_local(3600, move || {
-            if s.history
-                .borrow_mut()
-                .prune(clipboard::now())
-                .unwrap_or(false)
-            {
-                emit(&c, CLIP, "Changed");
-            }
-            let _ = s.refresh(&c);
-            glib::ControlFlow::Continue
-        });
-    }
-    glib::MainLoop::new(None, false).run();
-    Ok(())
-}
-
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("ammonite-linkd: {e}");
-        std::process::exit(1);
-    }
-}

@@ -27,6 +27,8 @@ the 2027-01-01 decisions below are newer.
    only after a successful key login from a linked peer has been verified.
    Console login remains, and there is a documented way back.
 
+**2027-01-01 refinement & 0.5.0-1 status:** Day-to-day SSH uses short-lived (24h) per-machine CA certificates with no `source-address` by default so linked machines remain reachable over VPN. IP restriction is an optional per-host toggle (`Restrict to this computer's addresses` / `ammonite-link ctl ssh-restrict HOST on|off`, off by default). Pairing and power-button bootstrap certs (5m) remain LAN-only and IP-pinned. Implemented in 0.5.0-1 along with non-blocking Wake-on-LAN (#114).
+
 **Earlier decisions that still stand:** a power-button press accepts pairing
 with no further confirmation; any LAN machine may start a request; Link is
 enabled by default, including on Live and headless machines; input is injected

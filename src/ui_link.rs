@@ -125,11 +125,54 @@ impl LinkUi {
     }
 }
 
+fn format_cert_status(valid_until: u64) -> String {
+    let now = ammonite_ssh_config::ca::now_unix();
+    if valid_until == 0 {
+        "Not issued yet".into()
+    } else if valid_until <= now {
+        "Expired".into()
+    } else {
+        let rem = valid_until - now;
+        if rem >= 3600 {
+            format!("Valid ({}h {}m left)", rem / 3600, (rem % 3600) / 60)
+        } else {
+            format!("Valid ({}m left)", (rem / 60).max(1))
+        }
+    }
+}
+
 impl Ui {
     fn link_call(self: &U, op: &str, args: Value) -> Option<Value> {
         let r = linkctl::call(op, args);
         self.sync_link();
         r.map_err(|e| self.error("Ammonite Link", &e)).ok()
+    }
+
+    fn link_call_async(
+        self: &U,
+        op: &'static str,
+        args: Value,
+        on_done: impl FnOnce(U, ammonite_ssh_config::Result<Value>) + 'static,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(linkctl::call(op, args));
+        });
+        let ui = self.clone();
+        let mut on_done = Some(on_done);
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            match rx.try_recv() {
+                Ok(r) => {
+                    ui.sync_link();
+                    if let Some(cb) = on_done.take() {
+                        cb(ui.clone(), r);
+                    }
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            }
+        });
     }
 
     pub(super) fn start_link(self: &U) {
@@ -593,6 +636,90 @@ impl Ui {
                 );
             });
         }
+        let (restrict_row, restrict_sw) = switch_row(
+            "Restrict to this computer's addresses",
+            "Pin SSH certificates to this peer's known IP addresses (off by default so VPN works).",
+            l.ssh_restrict_ip,
+            true,
+        );
+        f.body.append(&restrict_row);
+        {
+            let (ui, id) = (self.clone(), id.clone());
+            restrict_sw.connect_active_notify(move |s| {
+                let v = if s.is_active() { "on" } else { "off" };
+                ui.link_call_async(
+                    "set",
+                    json!({"host": id, "feature": "ssh-restrict", "value": v}),
+                    |ui, r| {
+                        if let Err(e) = r {
+                            ui.error("Ammonite Link", &e);
+                        }
+                    },
+                );
+            });
+        }
+
+        let cert_label = text_label(&format!(
+            "SSH certificate: {}",
+            format_cert_status(l.cert_valid_until)
+        ));
+        cert_label.add_css_class("dim-label");
+        f.body.append(&cert_label);
+
+        let cert_btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let renew_btn = gtk::Button::with_label("Renew now");
+        let revoke_btn = gtk::Button::with_label("Revoke");
+        revoke_btn.add_css_class("destructive-action");
+        cert_btns.append(&renew_btn);
+        cert_btns.append(&revoke_btn);
+        f.body.append(&cert_btns);
+        {
+            let (ui, id, lbl, btn) = (self.clone(), id.clone(), cert_label.clone(), renew_btn.clone());
+            renew_btn.connect_clicked(move |_| {
+                btn.set_sensitive(false);
+                lbl.set_text("SSH certificate: Renewing…");
+                let (lbl2, btn2) = (lbl.clone(), btn.clone());
+                ui.link_call_async("cert_renew", json!({"host": id}), move |ui, r| {
+                    btn2.set_sensitive(true);
+                    match r {
+                        Ok(v) => {
+                            let ts = v["valid_until"].as_u64().unwrap_or(0);
+                            lbl2.set_text(&format!("SSH certificate: {}", format_cert_status(ts)));
+                            ui.toast("SSH certificate renewed.");
+                        }
+                        Err(e) => {
+                            lbl2.set_text("SSH certificate: Renewal failed");
+                            ui.error("Cannot Renew Certificate", &e);
+                        }
+                    }
+                });
+            });
+        }
+        {
+            let (ui, id, name, d) = (self.clone(), id.clone(), h.name.clone(), f.dialog.clone());
+            revoke_btn.connect_clicked(move |_| {
+                let (id, d) = (id.clone(), d.clone());
+                ui.confirm(
+                    &format!("Revoke “{name}”?"),
+                    "This revokes this computer's SSH certificate in the KRL and unpairs it immediately.",
+                    "Revoke",
+                    move |ui| {
+                        let d2 = d.clone();
+                        ui.link_call_async("cert_revoke", json!({"host": id}), move |ui, r| {
+                            match r {
+                                Ok(_) => {
+                                    d2.close();
+                                    ui.refresh_hosts();
+                                    ui.toast("Peer revoked.");
+                                }
+                                Err(e) => ui.error("Cannot Revoke Peer", &e),
+                            }
+                        });
+                    },
+                );
+            });
+        }
+
         let unpair = gtk::Button::with_label("Unpair…");
         unpair.add_css_class("destructive-action");
         f.body.append(&unpair);

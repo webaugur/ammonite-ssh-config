@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 pub const NAME: &str = "com.webaugur.AmmoniteLink.PowerKey";
 pub const PATH: &str = "/com/webaugur/AmmoniteLink/PowerKey";
 pub const IFACE: &str = "com.webaugur.AmmoniteLink.PowerKey1";
+pub const CA_IFACE: &str = "com.webaugur.AmmoniteLink.SshCa1";
 pub const ACTION: &str = "com.webaugur.ammonite-link.powerkey";
 const LOGIN: &str = "org.freedesktop.login1";
 
@@ -28,6 +29,13 @@ const XML: &str = r#"<node><interface name="com.webaugur.AmmoniteLink.PowerKey1"
 <method name="WaitForPress"><arg name="request" type="s" direction="in"/><arg name="timeout" type="u" direction="in"/><arg name="prompt" type="s" direction="in"/><arg name="result" type="s" direction="out"/></method>
 <method name="HoldPinPrompt"><arg name="request" type="s" direction="in"/><arg name="timeout" type="u" direction="in"/><arg name="prompt" type="s" direction="in"/><arg name="result" type="s" direction="out"/></method>
 <method name="Cancel"><arg name="request" type="s" direction="in"/></method>
+</interface><interface name="com.webaugur.AmmoniteLink.SshCa1">
+<method name="EnsureCa"><arg name="user_ca_pub" type="s" direction="out"/><arg name="host_ca_pub" type="s" direction="out"/></method>
+<method name="SignUserKey"><arg name="peer_id" type="s" direction="in"/><arg name="pubkey" type="s" direction="in"/><arg name="validity_secs" type="t" direction="in"/><arg name="source_addresses" type="as" direction="in"/><arg name="forced_command" type="s" direction="in"/><arg name="cert" type="s" direction="out"/><arg name="serial" type="t" direction="out"/><arg name="valid_until" type="t" direction="out"/></method>
+<method name="SignHostKey"><arg name="principals" type="as" direction="in"/><arg name="validity_secs" type="t" direction="in"/><arg name="cert" type="s" direction="out"/><arg name="serial" type="t" direction="out"/><arg name="valid_until" type="t" direction="out"/></method>
+<method name="SetPeerAccess"><arg name="peer_id" type="s" direction="in"/><arg name="local_user" type="s" direction="in"/><arg name="shell" type="b" direction="in"/><arg name="enabled" type="b" direction="in"/><arg name="revoke_pubkey" type="s" direction="in"/></method>
+<method name="SetPasswordAuth"><arg name="enabled" type="b" direction="in"/></method>
+<method name="CaStatus"><arg name="passwords_disabled" type="b" direction="out"/></method>
 </interface></node>"#;
 
 pub fn connect(addr: &str) -> Result<gio::DBusConnection> {
@@ -186,6 +194,13 @@ pub struct Config {
 }
 
 impl Config {
+    fn ca_paths(&self) -> ammonite_ssh_config::ca::CaPaths {
+        match &self.test_root {
+            Some(r) => ammonite_ssh_config::ca::CaPaths::under(r),
+            None => ammonite_ssh_config::ca::CaPaths::system(),
+        }
+    }
+
     fn devices(&self) -> Evdev {
         match &self.test_root {
             Some(r) => Evdev::fake(r),
@@ -316,6 +331,92 @@ impl Service {
         }
     }
 
+    fn handle_ca(
+        self: &Rc<Self>,
+        c: gio::DBusConnection,
+        sender: &str,
+        m: &str,
+        p: Variant,
+        inv: gio::DBusMethodInvocation,
+    ) {
+        self.last.set(Instant::now());
+        if let Err(e) = self.cfg.mode(&c, sender) {
+            fail(inv, &e);
+            return;
+        }
+        let ca = self.cfg.ca_paths();
+        match m {
+            "EnsureCa" => match ca.ensure_ca() {
+                Ok(k) => inv.return_value(Some(&(k.user_ca_pub, k.host_ca_pub).to_variant())),
+                Err(e) => fail(inv, &e),
+            },
+            "SignUserKey" => {
+                let Some((peer_id, pubkey, validity_secs, source_addresses, forced_command)) =
+                    p.get::<(String, String, u64, Vec<String>, String)>()
+                else {
+                    fail(inv, "Bad arguments.");
+                    return;
+                };
+                let req = ammonite_ssh_config::ca::UserSignRequest {
+                    peer_id,
+                    pubkey,
+                    validity_secs,
+                    source_addresses,
+                    forced_command: if forced_command.is_empty() {
+                        None
+                    } else {
+                        Some(forced_command)
+                    },
+                };
+                match ca.sign_user_key(&req) {
+                    Ok(s) => inv.return_value(Some(&(s.cert, s.serial, s.valid_until).to_variant())),
+                    Err(e) => fail(inv, &e),
+                }
+            }
+            "SignHostKey" => {
+                let Some((principals, validity_secs)) = p.get::<(Vec<String>, u64)>() else {
+                    fail(inv, "Bad arguments.");
+                    return;
+                };
+                match ca.sign_host_key(&principals, validity_secs) {
+                    Ok(s) => inv.return_value(Some(&(s.cert, s.serial, s.valid_until).to_variant())),
+                    Err(e) => fail(inv, &e),
+                }
+            }
+            "SetPeerAccess" => {
+                let Some((peer_id, local_user, shell, enabled, revoke_pubkey)) =
+                    p.get::<(String, String, bool, bool, String)>()
+                else {
+                    fail(inv, "Bad arguments.");
+                    return;
+                };
+                let rev = if revoke_pubkey.is_empty() {
+                    None
+                } else {
+                    Some(revoke_pubkey.as_str())
+                };
+                match ca.set_peer_access(&peer_id, &local_user, shell, enabled, rev) {
+                    Ok(()) => inv.return_value(None),
+                    Err(e) => fail(inv, &e),
+                }
+            }
+            "SetPasswordAuth" => {
+                let Some((enabled,)) = p.get::<(bool,)>() else {
+                    fail(inv, "Bad arguments.");
+                    return;
+                };
+                match ca.set_password_auth(enabled) {
+                    Ok(()) => inv.return_value(None),
+                    Err(e) => fail(inv, &e),
+                }
+            }
+            "CaStatus" => {
+                inv.return_value(Some(&(ca.passwords_disabled(),).to_variant()));
+            }
+            _ => fail(inv, "Unknown CA method."),
+        }
+    }
+
     fn start(
         self: &Rc<Self>,
         c: gio::DBusConnection,
@@ -407,9 +508,15 @@ pub fn serve(c: &gio::DBusConnection, cfg: Config) -> Result<()> {
     });
     let node = gio::DBusNodeInfo::for_xml(XML).map_err(|e| e.to_string())?;
     let info = node.lookup_interface(IFACE).ok_or("Missing interface.")?;
+    let ca_info = node.lookup_interface(CA_IFACE).ok_or("Missing CA interface.")?;
     let s = svc.clone();
     c.register_object(PATH, &info)
         .method_call(move |c, sender, _, _, m, p, inv| s.handle(c, sender.unwrap_or(""), m, p, inv))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let s_ca = svc.clone();
+    c.register_object(PATH, &ca_info)
+        .method_call(move |c, sender, _, _, m, p, inv| s_ca.handle_ca(c, sender.unwrap_or(""), m, p, inv))
         .build()
         .map_err(|e| e.to_string())?;
     let s = svc.clone();

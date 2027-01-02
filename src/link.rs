@@ -71,8 +71,26 @@ pub struct Link {
     pub peer_id: String,
     pub sharing: Sharing,
     pub transport: Transport,
-    /// Separate per-host opt-in. Pairing never turns this on.
+    /// Power-button pairing enables mutual SSH shell access by default.
     pub ssh_shell_access: bool,
+    /// Optional per-host source-address pin on normal SSH user certificates (off by default so VPN works).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_restrict_ip: bool,
+    /// Peer's SSH user CA public key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_user_ca: Option<String>,
+    /// Peer's SSH host CA public key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_host_ca: Option<String>,
+    /// Expiry (Unix seconds) of our user certificate signed by this peer.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cert_valid_until: u64,
+    /// Serial of our user certificate signed by this peer.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cert_serial: u64,
+    /// True once a certificate SSH login with this peer has been verified.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_cert_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lan_mouse_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,6 +133,10 @@ fn is_right(e: &Edge) -> bool {
 }
 
 fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 

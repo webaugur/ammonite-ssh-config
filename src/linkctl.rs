@@ -61,6 +61,10 @@ pub const USAGE: &str = "Commands:
   ammonite-link ctl edge HOST left|right|top|bottom
   ammonite-link ctl hook enter|leave|refused HOST
   ammonite-link ctl ping HOST
+  ammonite-link ctl cert-renew HOST
+  ammonite-link ctl cert-revoke HOST
+  ammonite-link ctl ssh-restrict HOST on|off
+  ammonite-link ctl ssh-passwords on|off
   ammonite-link ctl unpair HOST";
 
 pub fn main(args: &[String]) -> i32 {
@@ -143,16 +147,33 @@ fn run(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             for h in hosts {
                 let extra = match &h.link {
-                    Some(l) => format!(
-                        "paired clipboard={} ssh={} input={}",
-                        l.sharing.clipboard,
-                        l.ssh_shell_access,
-                        match (l.sharing.input, l.input_control) {
-                            (false, _) => "off",
-                            (true, true) => l.input_edge.as_str(),
-                            (true, false) => "controlled",
-                        }
-                    ),
+                    Some(l) => {
+                        let now = ammonite_ssh_config::ca::now_unix();
+                        let cert_s = if l.cert_valid_until == 0 {
+                            "none".to_string()
+                        } else if l.cert_valid_until <= now {
+                            "expired".to_string()
+                        } else {
+                            let rem = l.cert_valid_until - now;
+                            if rem >= 3600 {
+                                format!("{}h", rem / 3600)
+                            } else {
+                                format!("{}m", (rem / 60).max(1))
+                            }
+                        };
+                        format!(
+                            "paired clipboard={} ssh={} ip-pin={} cert={} input={}",
+                            l.sharing.clipboard,
+                            l.ssh_shell_access,
+                            l.ssh_restrict_ip,
+                            cert_s,
+                            match (l.sharing.input, l.input_control) {
+                                (false, _) => "off",
+                                (true, true) => l.input_edge.as_str(),
+                                (true, false) => "controlled",
+                            }
+                        )
+                    }
                     None => "not paired".into(),
                 };
                 println!("{} {} {} {}", h.stable_id(), h.name, h.endpoint(), extra);
@@ -179,6 +200,13 @@ fn run(args: &[String]) -> Result<(), String> {
         ["input", v, h] => call("set", json!({"host": h, "feature": "input", "value": v}))?,
         ["edge", h, v] => call("set", json!({"host": h, "feature": "edge", "value": v}))?,
         ["hook", k, h] => call("hook", json!({"kind": k, "host": h}))?,
+        ["cert-renew", h] => call("cert_renew", json!({"host": h}))?,
+        ["cert-revoke", h] => call("cert_revoke", json!({"host": h}))?,
+        ["ssh-restrict", h, v] => {
+            let on = if onoff(v)? { "on" } else { "off" };
+            call("set", json!({"host": h, "feature": "ssh-restrict", "value": on}))?
+        }
+        ["ssh-passwords", v] => call("ssh_passwords", json!({"on": onoff(v)?}))?,
         [op @ ("ping" | "unpair"), h] => call(op, json!({"host": h}))?,
         _ => return Err(USAGE.into()),
     };

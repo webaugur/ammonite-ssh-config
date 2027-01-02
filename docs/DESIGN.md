@@ -637,3 +637,15 @@ verified by the power button, and inject input through the kernel.
   daemon removes the client for a minute, shows the reason in input_error and
   sends a notification. Toggling input, changing the edge or new input details
   from the peer retry at once.
+
+
+## 19. Short-lived SSH certificates (0.5.0)
+
+Per-machine SSH Certificate Authorities eliminate SSH passwords and TOFU prompts while allowing day-to-day connections over VPN:
+
+- **CA keys:** Each machine generates root-owned ed25519 user and host CAs in `/etc/ammonite-link/ca/{user_ca,host_ca}` at first boot (`ammonite-link-keygen.service`) or lazily on first use in the privileged helper (`com.webaugur.AmmoniteLink.SshCa1` on `ammonite-link-powerkey`, restricted to the primary account via polkit / `headless.conf`).
+- **Pairing stays LAN-only:** `First::Pair` accepts connections only from local networks (RFC1918, IPv6 ULA `fc00::/7`, link-local `fe80::/10`, on-link subnets, plus optional `lan_subnets=` in `/etc/ammonite-link/headless.conf`). Power-button acceptance grants mutual SSH shell access by default (reducible to sharing-only per host) and auto-generates `~/.ssh/id_ed25519` if missing.
+- **Bootstrap & day-to-day certs:** On power-button acceptance, each side mints a 5-minute bootstrap cert pinned with `-O source-address=<peer LAN IP>` and a 24-hour normal user cert with principal `<peer_id>`. Normal certs carry **no** `source-address` by default so peers can connect over VPN; an optional per-host toggle (`ssh_restrict_ip`, CLI `ammonite-link ctl ssh-restrict HOST on|off`) adds `-O source-address=<peer IPs>` on renewal.
+- **No plain authorized_keys:** `sshd_config.d/50-ammonite-link.conf` configures `TrustedUserCAKeys`, `AuthorizedPrincipalsFile /etc/ammonite-link/ssh/principals/%u`, `RevokedKeys /etc/ammonite-link/ssh/revoked_keys`, and `HostCertificate`. Each side adds a scoped `@cert-authority` line in `~/.ssh/known_hosts` and a managed `Host` block in `~/.ssh/config`.
+- **Renewal & revocation:** `First::Open` accepts authenticated connections from any IP (including VPN). A background task renews user and host certs before expiry. Unpairing or revoking removes the principal and adds the peer's public key to the KRL (`RevokedKeys`) so unexpired certs fail immediately.
+- **Password hardening:** After a passwordless cert login to a linked peer is verified (`ssh -o BatchMode=yes`), the helper installs `/etc/ssh/sshd_config.d/60-ammonite-link-nopass.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`), validated with `sshd -t` before `systemctl reload ssh`. Recovery: local console or `ammonite-link ctl ssh-passwords on`.

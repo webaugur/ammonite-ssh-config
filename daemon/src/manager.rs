@@ -1,4 +1,5 @@
 //! Discovery, pairing and paired-peer traffic.
+use crate::ca_client::CaClient;
 use crate::confirm::Confirmer;
 use crate::crypto::{self, Dh};
 use crate::discovery::{self, Discovery};
@@ -49,6 +50,7 @@ pub struct Config {
     pub lan_mouse_cert: Option<PathBuf>,
     pub input: Option<crate::input::Setup>,
     pub host_key: PathBuf,
+    pub ca: Option<Arc<dyn CaClient>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,15 +113,8 @@ struct Request {
 pub const DEFAULT_ON: bool = true;
 
 pub fn on_lan(ip: IpAddr, loopback: bool) -> bool {
-    let IpAddr::V4(ip) = ip else { return false };
-    if loopback {
-        return ip.is_loopback();
-    }
-    ip.is_private()
-        && ammonite_ssh_config::discovery::lan_interfaces()
-            .unwrap_or_default()
-            .iter()
-            .any(|l| l.contains(ip))
+    let conf = std::fs::read_to_string("/etc/ammonite-link/headless.conf").unwrap_or_default();
+    ammonite_ssh_config::ca::is_lan_ip(ip, loopback, &conf)
 }
 
 fn authorized_line(peer: &str, key: &str, shell: bool) -> Result<String> {
@@ -226,6 +221,9 @@ impl Manager {
             m.start_input(s);
         }
         m.serve_relay();
+        if m.cfg.ca.is_some() {
+            m.start_cert_renewer();
+        }
         m.apply();
         m
     }
@@ -472,11 +470,6 @@ impl Manager {
         from: Option<IpAddr>,
         relay: Option<String>,
     ) -> Result<()> {
-        if let Some(ip) = from {
-            if !on_lan(ip, self.cfg.loopback) {
-                return Ok(());
-            }
-        }
         if !self.lock().set.sharing {
             return Ok(());
         }
@@ -489,7 +482,9 @@ impl Manager {
         let (first, raw) = w.recv::<First>(until)?;
         match first {
             First::Pair { .. } => match from {
-                Some(ip) if only.is_none() => self.incoming(w, &raw, ip, until),
+                Some(ip) if only.is_none() && on_lan(ip, self.cfg.loopback) => {
+                    self.incoming(w, &raw, ip, until)
+                }
                 _ => Ok(()),
             },
             First::Open { from: peer, to, .. } => {
@@ -509,6 +504,12 @@ impl Manager {
                 if req.op == "input" || req.op == "focus" {
                     let r = self.input_request(&peer, &req.op, &req.mime);
                     return w.seal(&r.unwrap_or_else(|| "off".into()));
+                }
+                if req.op == "cert_renew" {
+                    let r = self
+                        .handle_cert_renew(&peer, from, &req.mime)
+                        .unwrap_or_else(|e| e);
+                    return w.seal(&r);
                 }
                 let reply = match req.op.as_str() {
                     "ping" => "ok",
@@ -732,7 +733,7 @@ impl Manager {
                     .limits
                     .record(&addr, &peer, Outcome::Accepted, self.now());
                 match proto::send_accept(&mut w, &a)
-                    .and_then(|_| self.complete(&mut w, &a, ip, false))
+                    .and_then(|_| self.complete(&mut w, &a, ip, false, probe.button))
                 {
                     Ok(h) => self.finish("paired", &format!("Paired with {}.", a.peer.name), &h),
                     Err(e) => self.finish("failed", &e, ""),
@@ -886,7 +887,7 @@ impl Manager {
                         return Err("Unexpected reply.".into());
                     }
                     proto::recv_accept(&mut w, &a, m)?;
-                    let h = self.complete(&mut w, &a, sa.ip(), true)?;
+                    let h = self.complete(&mut w, &a, sa.ip(), true, !pin)?;
                     return Ok(Ok((h, a.peer.name)));
                 }
             }
@@ -904,16 +905,36 @@ impl Manager {
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|p| lan_mouse_fingerprint(&p));
+        let ca_keys = self.cfg.ca.as_ref().and_then(|c| c.ensure_ca().ok());
+        let user_ssh_key = if self.cfg.ca.is_some() {
+            self.ensure_user_key().ok().map(|(_, p)| p)
+        } else {
+            None
+        };
+        if self.cfg.ca.is_some() {
+            self.refresh_local_host_cert();
+        }
         Material {
             user: local_user(),
             ssh_key,
             host_key,
             lan_mouse,
             rdp: None,
+            user_ca_pub: ca_keys.as_ref().map(|k| k.user_ca_pub.clone()),
+            host_ca_pub: ca_keys.as_ref().map(|k| k.host_ca_pub.clone()),
+            user_ssh_key,
+            addresses: self.local_addresses(),
         }
     }
 
-    fn complete(&self, w: &mut Wire, a: &Agreed, ip: IpAddr, initiator: bool) -> Result<String> {
+    fn complete(
+        self: &Arc<Self>,
+        w: &mut Wire,
+        a: &Agreed,
+        ip: IpAddr,
+        initiator: bool,
+        by_button: bool,
+    ) -> Result<String> {
         let (_, secrets) = self.identity()?;
         let secret = crypto::derive(&a.secret[..], &a.transcript, "pair secret");
         let (r, key) = secrets.create(&secret)?;
@@ -927,7 +948,45 @@ impl Manager {
                 w.seal(&mine)?;
                 t
             };
-            let h = self.record(a, &theirs, ip, &r, initiator)?;
+            let h = self.record(a, &theirs, ip, &r, initiator, by_button)?;
+            let peer = crypto::id_of(&a.peer_key);
+            // Exchange signed SSH certificates when both sides have CA enabled.
+            if self.cfg.ca.is_some() && theirs.user_ca_pub.is_some() {
+                let peer_key = theirs.user_ssh_key.as_deref().unwrap_or(&theirs.ssh_key);
+                let my_certs = self.mint_certs_for_peer(
+                    &peer,
+                    peer_key,
+                    ip,
+                    by_button,
+                    false,
+                    &theirs.addresses,
+                )?;
+                let their_certs: crate::proto::CertExchange = if initiator {
+                    w.seal(&my_certs)?;
+                    w.open(after(15))?
+                } else {
+                    let t = w.open(after(15))?;
+                    w.seal(&my_certs)?;
+                    t
+                };
+                if let Some(cert_text) = their_certs.cert.as_deref() {
+                    if let Ok((host, link)) = self.by_host(&h) {
+                        let _ = self.install_peer_cert_and_config(
+                            &host,
+                            &link,
+                            cert_text,
+                            theirs.host_ca_pub.as_deref(),
+                        );
+                        let _ = self.cfg.store.update_host(&h, |host| {
+                            if let Some(link) = host.link.as_mut() {
+                                link.cert_valid_until = their_certs.valid_until;
+                                link.cert_serial = their_certs.serial;
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+            }
             let done = (|| {
                 if initiator {
                     w.seal(&"stored")?;
@@ -941,6 +1000,9 @@ impl Manager {
             if let Err(e) = done {
                 let _ = self.unpair(&h);
                 return Err(e);
+            }
+            if self.cfg.ca.is_some() && !self.cfg.loopback && theirs.user_ca_pub.is_some() {
+                self.verify_cert_login_and_harden(h.clone());
             }
             Ok(h)
         })();
@@ -957,17 +1019,23 @@ impl Manager {
         ip: IpAddr,
         r: &str,
         initiator: bool,
+        by_button: bool,
     ) -> Result<String> {
         let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let store = &self.cfg.store;
         let peer = crypto::id_of(&a.peer_key);
-        let k = public_key::parse_single(&m.ssh_key, false)?;
+        let raw_key = m.user_ssh_key.as_deref().unwrap_or(&m.ssh_key);
+        let k = public_key::parse_single(raw_key, false)?;
         if k.key_type != "ssh-ed25519" {
             return Err("Unsupported SSH key from the other computer.".into());
         }
         let key = format!("{} {}", k.key_type, k.data);
         let addr = ip.to_string();
         let mut fresh = Host::new(&a.peer.name, &addr, 22, &m.user, Source::Saved);
+        fresh.addresses = m.addresses.clone();
+        if !fresh.addresses.contains(&addr) {
+            fresh.addresses.push(addr.clone());
+        }
         fresh.validate()?;
         let has = |c: &str| a.caps.iter().any(|x| x == c);
         let mut l = Link::paired(
@@ -988,6 +1056,11 @@ impl Manager {
         l.fingerprint = crypto::fingerprint(&a.peer_key);
         l.granted = a.caps.clone();
         l.peer_ssh_key = Some(key.clone());
+        l.peer_user_ca = m.user_ca_pub.clone();
+        l.peer_host_ca = m.host_ca_pub.clone();
+        if self.cfg.ca.is_some() && by_button {
+            l.ssh_shell_access = true;
+        }
         l.link_port = a.peer.port;
         l.secret_ref = Some(r.into());
         l.lan_mouse_fingerprint = valid_fp(&m.lan_mouse);
@@ -1017,7 +1090,11 @@ impl Manager {
                 fresh
             }
         };
-        store.set_link_key(&peer, &key, Some(&authorized_line(&peer, &key, false)?))?;
+        if let Some(ca) = &self.cfg.ca {
+            ca.set_peer_access(&peer, &local_user(), l.ssh_shell_access, true, None)?;
+        } else {
+            store.set_link_key(&peer, &key, Some(&authorized_line(&peer, &key, l.ssh_shell_access)?))?;
+        }
         let saved = (|| {
             if let Some(hk) = &m.host_key {
                 store.set_link_host_key(&alias, Some(hk))?;
@@ -1038,8 +1115,20 @@ impl Manager {
         let _g = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (h, l) = self.by_host(id)?;
         let store = &self.cfg.store;
+        if let Some(ca) = &self.cfg.ca {
+            let _ = ca.set_peer_access(
+                &l.peer_id,
+                &local_user(),
+                false,
+                false,
+                l.peer_ssh_key.as_deref(),
+            );
+        }
+        let _ = ammonite_ssh_config::ca::remove_user_cert(store.dir(), &l.peer_id);
+        let _ = ammonite_ssh_config::ca::set_known_hosts_ca(store.dir(), &l.peer_id, &[], None);
+        let _ = ammonite_ssh_config::ca::set_ssh_config_host(store.dir(), &l.peer_id, None);
         if let Some(k) = &l.peer_ssh_key {
-            store.set_link_key(&l.peer_id, k, None)?;
+            let _ = store.set_link_key(&l.peer_id, k, None);
         }
         if let Some(r) = &l.secret_ref {
             self.identity()?.1.delete(r)?;
@@ -1073,16 +1162,21 @@ impl Manager {
         }
         let store = &self.cfg.store;
         if f == "ssh" {
-            let k = l
-                .peer_ssh_key
-                .as_deref()
-                .ok_or("No SSH key for this host.")?;
-            store.set_link_key(&l.peer_id, k, Some(&authorized_line(&l.peer_id, k, on)?))?;
+            if let Some(ca) = &self.cfg.ca {
+                ca.set_peer_access(&l.peer_id, &local_user(), on, true, None)?;
+            } else {
+                let k = l
+                    .peer_ssh_key
+                    .as_deref()
+                    .ok_or("No SSH key for this host.")?;
+                store.set_link_key(&l.peer_id, k, Some(&authorized_line(&l.peer_id, k, on)?))?;
+            }
         }
         store.update_host(id, |h| {
             let l = h.link.as_mut().ok_or("This host is not paired.")?;
             match f {
                 "ssh" => l.ssh_shell_access = on,
+                "ssh-restrict" => l.ssh_restrict_ip = on,
                 "transport" => {
                     l.transport = match v {
                         "auto" => Transport::Auto,
@@ -1252,6 +1346,24 @@ impl Manager {
                 let (h, l) = self.by_host(&s("host"))?;
                 return Ok(json!({ "reply": self.request(&h, &l, "ping", "", None)? }));
             }
+            "cert_renew" => {
+                let valid_until = self.renew_cert_for_host(&s("host"))?;
+                return Ok(json!({ "valid_until": valid_until }));
+            }
+            "cert_revoke" => {
+                self.unpair(&s("host"))?;
+                self.apply();
+            }
+            "ssh_passwords" => {
+                let on = a["on"].as_bool().ok_or("Use on or off.")?;
+                let ca = self
+                    .cfg
+                    .ca
+                    .as_ref()
+                    .ok_or("SSH CA helper is not available.")?;
+                ca.set_password_auth(on)?;
+                return Ok(json!({ "passwords": on }));
+            }
             _ => return Err(format!("Unknown operation {op}.")),
         }
         Ok(json!({}))
@@ -1301,6 +1413,8 @@ pub fn relay(peer: &str) -> Result<()> {
 
 #[path = "manager_input.rs"]
 mod imp;
+#[path = "manager_certs.rs"]
+mod certs;
 
 #[cfg(test)]
 #[path = "manager_tests.rs"]

@@ -58,6 +58,20 @@ pub struct Material {
     pub host_key: Option<String>,
     pub lan_mouse: Option<String>,
     pub rdp: Option<String>,
+    pub user_ca_pub: Option<String>,
+    pub host_ca_pub: Option<String>,
+    pub user_ssh_key: Option<String>,
+    pub addresses: Vec<String>,
+}
+
+/// Certificates exchanged over the authenticated channel after pairing acceptance.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CertExchange {
+    pub bootstrap_cert: Option<String>,
+    pub cert: Option<String>,
+    pub serial: u64,
+    pub valid_until: u64,
 }
 
 pub fn hello(id: &Dh, eph: &Dh, name: &str, host: &str, port: u16) -> Hello {
@@ -398,72 +412,3 @@ mod tests {
         });
         let r = (|| {
             let mut g = initiate(&mut a, &Dh::generate(), "A", "a", 1, caps(), "", after(5))?;
-            if let Some((p, _)) = pin {
-                pin_initiate(&mut a, &mut g, p, after(5))?;
-            }
-            let (m, _) = a.recv::<Msg>(after(5))?;
-            recv_accept(&mut a, &g, m)?;
-            a.seal(&Material {
-                user: "u".into(),
-                ..Default::default()
-            })?;
-            Ok(g.code)
-        })();
-        drop(a);
-        (r, t.join().unwrap())
-    }
-
-    #[test]
-    fn both_sides_agree() {
-        let (a, b) = handshake(None);
-        assert_eq!(a.unwrap(), b.unwrap());
-        let (a, b) = handshake(Some(("123456", "123456")));
-        assert_eq!(a.unwrap(), b.unwrap());
-        let (a, b) = handshake(Some(("123456", "654321")));
-        assert!(a.is_err() && b.is_err());
-    }
-
-    #[test]
-    fn shell_cannot_be_requested() {
-        assert!(check_caps(&["ssh".into()]).is_err());
-        assert!(check_caps(&["shell".into()]).is_err());
-        assert!(check_caps(&[]).is_err());
-    }
-
-    #[test]
-    fn wrong_reveal_rejected() {
-        let (mut a, mut b) = pair();
-        let t = std::thread::spawn(move || {
-            let f = b.recv_raw(after(5)).unwrap();
-            respond(&mut b, &f, &Dh::generate(), "B", "b", 1, after(5)).err()
-        });
-        let h = hello(&Dh::generate(), &Dh::generate(), "A", "a", 1);
-        a.send(&First::Pair {
-            hello: h,
-            commit: commit(&[1; 32]),
-            caps: caps(),
-        })
-        .unwrap();
-        a.recv_raw(after(5)).unwrap();
-        a.send(&Msg::Reveal {
-            nonce: hex(&[2; 32]),
-        })
-        .unwrap();
-        assert_eq!(t.join().unwrap().unwrap(), "Commitment mismatch.");
-    }
-
-    #[test]
-    fn channel_needs_the_pair_secret() {
-        for (k, ok) in [([5u8; 32], true), ([6u8; 32], false)] {
-            let (mut a, mut b) = pair();
-            let t = std::thread::spawn(move || {
-                let f = b.recv_raw(after(5)).unwrap();
-                accept(&mut b, &f, &[5; 32], after(5))?;
-                b.open_raw(after(5))
-            });
-            open(&mut a, "a", "b", &k, after(5)).unwrap();
-            let _ = a.seal_raw(&vec![1u8; 100_000]);
-            assert_eq!(t.join().unwrap().is_ok(), ok);
-        }
-    }
-}

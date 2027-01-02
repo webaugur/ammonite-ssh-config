@@ -1,5 +1,6 @@
 //! Ammonite Link daemon modules. No GTK.
 pub mod bus;
+pub mod ca_client;
 pub mod clipboard;
 pub mod confirm;
 pub mod crypto;

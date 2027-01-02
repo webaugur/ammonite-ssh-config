@@ -66,6 +66,8 @@ install -m 644 LICENSE "$D/usr/share/doc/$PKG/copyright"
 cat > "$D/usr/share/doc/$PKG/changelog.Debian" <<EOF
 $PKG ($DEBVER) stable; urgency=medium
 
+  * Short-lived SSH certificates (per-machine user/host CAs, automatic 24h renewal, KRL revocation, verified password-auth disable, optional per-host IP restriction).
+  * Non-blocking Wake-on-LAN with exponential backoff, Cancel button and desktop notifications (webaugur/ammonite#114).
   * Assume headless: run from boot on every install and accept input without a desktop.
   * Pause an edge whose peer refuses input and say so.
   * Rename ammonite-ssh-config to ammonite-link.

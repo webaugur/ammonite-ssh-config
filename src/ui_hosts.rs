@@ -2,7 +2,9 @@ use super::*;
 use ammonite_ssh_config::discovery;
 use ammonite_ssh_config::hosts::{local_user, parse_port, Host, Source};
 use ammonite_ssh_config::remote::{self, Action, HostCheck, Interaction, Trust};
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 
 pub(super) struct HostsUi {
     pub page: Page,
@@ -12,6 +14,7 @@ pub(super) struct HostsUi {
     pub selected: RefCell<Vec<Host>>,
     pub scanning: Cell<bool>,
     pub started: Cell<bool>,
+    pub waking: RefCell<HashMap<String, Arc<AtomicBool>>>,
 }
 
 pub(super) struct HostControls {
@@ -61,6 +64,7 @@ impl HostsUi {
                 selected: RefCell::new(Vec::new()),
                 scanning: Cell::new(false),
                 started: Cell::new(false),
+                waking: RefCell::new(HashMap::new()),
             },
             HostControls {
                 add,
@@ -146,7 +150,13 @@ impl Ui {
                         source.push_str(&format!(" · Found by {}", d.source_label()));
                     }
                 }
-                if let Some(mac) = ammonite_ssh_config::wake::known_mac(&self.store, &h) {
+                let mac_opt = ammonite_ssh_config::wake::known_mac(&self.store, &h);
+                let hid = h.stable_id();
+                let is_waking = self.hosts_ui.waking.borrow().contains_key(&hid);
+                if is_waking {
+                    source = format!("Waking {}… · {source}", h.name);
+                }
+                if let Some(mac) = &mac_opt {
                     source.push_str(&format!(" · MAC {mac}"));
                 }
                 let (row, outer) =
@@ -166,6 +176,25 @@ impl Ui {
                     });
                 }
 
+                if let Some(mac) = mac_opt.clone() {
+                    if is_waking {
+                        let cancel_btn = gtk::Button::with_label("Cancel");
+                        cancel_btn.set_valign(gtk::Align::Center);
+                        let ui = self.clone();
+                        let hid2 = hid.clone();
+                        cancel_btn.connect_clicked(move |_| ui.cancel_wake(&hid2));
+                        outer.append(&cancel_btn);
+                    } else {
+                        let wake_btn = gtk::Button::with_label("Wake");
+                        wake_btn.set_valign(gtk::Align::Center);
+                        wake_btn.set_tooltip_text(Some("Send Wake-on-LAN without blocking the app"));
+                        let ui = self.clone();
+                        let h2 = h.clone();
+                        let mac2 = mac.clone();
+                        wake_btn.connect_clicked(move |_| ui.start_wake(h2.clone(), mac2.clone()));
+                        outer.append(&wake_btn);
+                    }
+                }
                 if h.link.is_some() {
                     outer.append(&self.manage_button(&h));
                     self.hosts_ui.page.list.append(&row);
@@ -537,6 +566,82 @@ impl Ui {
                         "The distribution stopped unexpectedly.",
                     );
                     return glib::ControlFlow::Break;
+                }
+            }
+        });
+    }
+
+    fn notify_desktop(self: &U, id: &str, title: &str, body: &str) {
+        if let Some(app) = self.window.application() {
+            let n = gio::Notification::new(title);
+            n.set_body(Some(body));
+            app.send_notification(Some(id), &n);
+        }
+    }
+
+    pub(super) fn cancel_wake(self: &U, host_id: &str) {
+        if let Some(flag) = self.hosts_ui.waking.borrow_mut().remove(host_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.refresh_hosts();
+    }
+
+    pub(super) fn start_wake(self: &U, host: Host, mac: String) {
+        let hid = host.stable_id();
+        if self.hosts_ui.waking.borrow().contains_key(&hid) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.hosts_ui.waking.borrow_mut().insert(hid.clone(), cancel.clone());
+        self.refresh_hosts();
+
+        let store = self.store.clone();
+        let h_bg = host.clone();
+        let mac_bg = mac.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = ammonite_ssh_config::wake::wake_with_backoff(
+                &mac_bg,
+                ammonite_ssh_config::wake::DEFAULT_BACKOFF,
+                &cancel,
+                &mut || ammonite_ssh_config::wake::reachable(&h_bg),
+                &mut |m| ammonite_ssh_config::wake::send_for_host(&store, &h_bg, m),
+            );
+            let _ = tx.send(res);
+        });
+
+        let ui = self.clone();
+        let name = host.name.clone();
+        glib::timeout_add_local(Duration::from_millis(150), move || {
+            match rx.try_recv() {
+                Ok(res) => {
+                    ui.hosts_ui.waking.borrow_mut().remove(&hid);
+                    ui.refresh_hosts();
+                    match res {
+                        Ok(ammonite_ssh_config::wake::WakeOutcome::Awake) => {
+                            let msg = format!("{name} is awake and reachable.");
+                            ui.toast(&msg);
+                            ui.notify_desktop(&format!("wake-{hid}"), &format!("{name} is awake"), &msg);
+                        }
+                        Ok(ammonite_ssh_config::wake::WakeOutcome::TimedOut) => {
+                            let msg = format!("{name} did not respond after 15 minutes.");
+                            ui.toast(&msg);
+                            ui.notify_desktop(&format!("wake-{hid}"), &format!("Could not wake {name}"), &msg);
+                        }
+                        Ok(ammonite_ssh_config::wake::WakeOutcome::Cancelled) => {
+                            ui.toast(&format!("Cancelled waking {name}."));
+                        }
+                        Err(e) => {
+                            ui.error("Cannot Wake Host", &e);
+                        }
+                    }
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ui.hosts_ui.waking.borrow_mut().remove(&hid);
+                    ui.refresh_hosts();
+                    glib::ControlFlow::Break
                 }
             }
         });

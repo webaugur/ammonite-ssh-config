@@ -96,6 +96,7 @@ fn node_with(name: &str, f: Fake, window: u32, mouse: bool) -> Node {
             lan_mouse_cert: None,
             input,
             host_key: t.path().join("hk"),
+            ca: None,
         },
         move |e| {
             let s = match e {
@@ -334,4 +335,104 @@ fn input_follows_pairing() {
     until(&|| !cfg(&a).contains("clients"));
     a.m.unpair(&ha).unwrap();
     until(&|| !cfg(&a).contains("clients"));
+}
+
+#[test]
+fn pair_exchanges_certs_renews_and_revokes() {
+    use crate::ca_client::LocalCa;
+    use ammonite_ssh_config::ca::{inspect_cert, CaPaths};
+
+    let ta = tempfile::tempdir().unwrap();
+    let tb = tempfile::tempdir().unwrap();
+    let ca_a = CaPaths::under(ta.path());
+    let ca_b = CaPaths::under(tb.path());
+
+    // Generate dummy host keys so sign_host_key succeeds
+    for ca in [&ca_a, &ca_b] {
+        std::fs::create_dir_all(ca.host_key_priv.parent().unwrap()).unwrap();
+        let st = std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&ca.host_key_priv)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+
+    let make = |t: &tempfile::TempDir, name: &str, ca: CaPaths| -> (Arc<Manager>, Arc<Fake>) {
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let f = Arc::new(Fake::default());
+        let hk = ca.host_key_pub.clone();
+        let m = Manager::new(
+            Config {
+                store: Store::new(t.path().join(".ssh")),
+                data,
+                name: name.into(),
+                host: format!("{name}.local"),
+                bind: ([127, 0, 0, 1], 0).into(),
+                loopback: true,
+                avahi: None,
+                confirmer: Some(f.clone()),
+                window: 10,
+                default_on: true,
+                relay: None,
+                lan_mouse_cert: None,
+                input: None,
+                host_key: hk,
+                ca: Some(Arc::new(LocalCa(ca))),
+            },
+            |_| {},
+        );
+        (m, f)
+    };
+
+    let (ma, _fa) = make(&ta, "Tower", ca_a.clone());
+    let (mb, fb) = make(&tb, "Thumper", ca_b.clone());
+    let port_b = mb.status().port;
+    let _req = ma
+        .pair(&format!("127.0.0.1:{port_b}"), vec!["clipboard".into()])
+        .unwrap();
+    for _ in 0..100 {
+        if fb.tx.lock().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fb.press();
+    for _ in 0..150 {
+        if ma.status().pairing.as_ref().is_some_and(|p| p.state == "paired")
+            && mb.status().pairing.as_ref().is_some_and(|p| p.state == "paired")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(ma.status().pairing.unwrap().state, "paired");
+    assert_eq!(mb.status().pairing.unwrap().state, "paired");
+
+    let ha = ma.cfg.store.all_saved_hosts().unwrap().remove(0);
+    let la = ha.link.clone().unwrap();
+    assert!(la.ssh_shell_access, "power-button pairing grants SSH shell by default");
+    assert!(!la.ssh_restrict_ip, "IP restriction is off by default");
+    assert!(la.cert_valid_until > 0, "received initial 24h cert");
+    let cert_p = ammonite_ssh_config::ca::user_cert_path(ma.cfg.store.dir(), &la.peer_id).unwrap();
+    let initial_cert = inspect_cert(&std::fs::read_to_string(&cert_p).unwrap()).unwrap();
+    assert!(!initial_cert.critical_options.contains_key("source-address"));
+
+    // Enable IP restriction on B for peer A, then renew from A -> renewed cert has source-address!
+    let hb = mb.cfg.store.all_saved_hosts().unwrap().remove(0);
+    mb.call(
+        "set",
+        &json!({"host": hb.stable_id(), "feature": "ssh-restrict", "value": "on"}),
+    )
+    .unwrap();
+    let new_until = ma.renew_cert_for_host(&ha.stable_id()).unwrap();
+    assert!(new_until >= la.cert_valid_until);
+    let renewed_cert = inspect_cert(&std::fs::read_to_string(&cert_p).unwrap()).unwrap();
+    assert!(renewed_cert.serial > initial_cert.serial);
+    assert!(renewed_cert.critical_options.contains_key("source-address"));
+
+    // Revoke on B -> renewal from A fails and KRL is populated
+    mb.call("cert_revoke", &json!({"host": hb.stable_id()})).unwrap();
+    assert!(ma.renew_cert_for_host(&ha.stable_id()).is_err());
 }
