@@ -70,3 +70,7 @@ SSH on port 22 through Avahi when avahi-daemon is installed.
 ## Clipboard sharing (0.5.11)
 
 Clipboard sharing needs the Chain Link GNOME Shell extension on both computers. If it is installed but not enabled, ammonite-linkd enables it once; log out and back in if it does not start right away. ammonite-link ctl clipboard HOST [on|off] shows or changes clipboard sharing for one paired computer.
+
+## Chain Link menu (0.5.12)
+
+Chain Link is the first item in the power menu, above Settings. Each paired machine row has a terminal button (icon only) next to Wake that opens Ptyxis with that machine's 🔗 profile. A paired machine saved by its IP address is listed by its name.
